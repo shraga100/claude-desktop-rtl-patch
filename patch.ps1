@@ -11,7 +11,9 @@ param(
     [string]$TrustedPubKey,
     [Alias('ArabicScriptFont')]
     [string]$CustomFont,
-    [string]$CustomFontScope
+    [string]$CustomFontScope,
+    [Alias('BrowserFP')]
+    [string]$FixBrowserFingerprint
 )
 
 # Env-var fallback for `irm | iex` invocations where param binding is not possible.
@@ -19,6 +21,7 @@ if (-not $Auto -and $env:CLAUDE_RTL_AUTO -eq '1') { $Auto = $true }
 if (-not $CustomFont -and $env:CLAUDE_RTL_CUSTOM_FONT) { $CustomFont = $env:CLAUDE_RTL_CUSTOM_FONT }
 if (-not $CustomFont -and $env:CLAUDE_RTL_ARABIC_FONT) { $CustomFont = $env:CLAUDE_RTL_ARABIC_FONT }
 if (-not $CustomFontScope -and $env:CLAUDE_RTL_CUSTOM_FONT_SCOPE) { $CustomFontScope = $env:CLAUDE_RTL_CUSTOM_FONT_SCOPE }
+if (-not $FixBrowserFingerprint -and $env:CLAUDE_RTL_BROWSER_FP) { $FixBrowserFingerprint = $env:CLAUDE_RTL_BROWSER_FP }
 
 # Passed as a PARAMETER, not an env var: env vars don't survive the UAC elevation
 # boundary. Mirror it into the env var the rest of the script reads.
@@ -36,11 +39,12 @@ if (-not $IsAdmin) {
     # boundary), so stage them in HKCU -- shared with the elevated same-user child,
     # which consumes and deletes them. HKCU is standard-user-writable, so the staged
     # values are treated as UNTRUSTED and sanitized before they touch the payload.
-    if ($CustomFont -or $CustomFontScope) {
+    if ($CustomFont -or $CustomFontScope -or $FixBrowserFingerprint) {
         try {
             New-Item -Path 'HKCU:\Software\ClaudeRtlPatch' -Force | Out-Null
             if ($CustomFont)      { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'CustomFontPending' -Value $CustomFont }
             if ($CustomFontScope) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'CustomFontScopePending' -Value $CustomFontScope }
+            if ($FixBrowserFingerprint) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'BrowserFpPending' -Value $FixBrowserFingerprint }
         } catch {
             Write-Host "Could not stage -CustomFont for the elevated run: $($_.Exception.Message)" -ForegroundColor Yellow
         }
@@ -1099,6 +1103,355 @@ $MAIN_INJECTION_CODE = @'
 // --- CLAUDE RTL MAIN PATCH END ---
 '@
 
+# OPTIONAL BROWSER FINGERPRINT FIX
+# Renderer-side: fixes window.chrome, userAgentData, screen, DPR, permissions,
+# Notification.permission, hasFocus, navigator.languages. Source:
+# src/browser-fp-renderer.js, spliced in by tools/build-payload.ps1.
+$BROWSER_FP_RENDERER_CODE = @'
+// --- CLAUDE BROWSER FP RENDERER START ---
+// Browser Fingerprint Renderer Patch
+// Fixes client-side fingerprint signals in Claude Desktop's built-in browser
+// (the preview browser) to match a real Chrome browser. This helps pass
+// anti-bot checks (e.g. Cloudflare Turnstile) that fingerprint the browser.
+//
+// Optional feature: enabled via -FixBrowserFingerprint switch in patch.ps1.
+// When disabled, the placeholder '__BROWSER_FP_ENABLED__' stays as-is and
+// the guard at the top bails out immediately.
+;(function(){
+    'use strict';
+    if (typeof document === 'undefined') return;
+    var ENABLED = '__BROWSER_FP_ENABLED__';
+    if (ENABLED.indexOf('__') === 0) return; // feature not enabled
+    if (window.__claudeBrowserFpInit) return;
+    window.__claudeBrowserFpInit = true;
+    try {
+        // --- 1. Fix window.chrome ---
+        // Real Chrome exposes loadTimes, csi, app. Electron leaves it empty {}.
+        if (window.chrome && !window.chrome.loadTimes) {
+            var startTime = Date.now() / 1000;
+
+            window.chrome.loadTimes = function() {
+                return {
+                    commitLoadTime: startTime,
+                    connectionInfo: 'h2',
+                    finishDocumentLoadTime: startTime + 0.1,
+                    finishLoadTime: startTime + 0.2,
+                    firstPaintAfterLoadTime: 0,
+                    firstPaintTime: startTime + 0.05,
+                    navigationType: 'Other',
+                    npnNegotiatedProtocol: 'h2',
+                    requestTime: startTime - 0.01,
+                    startLoadTime: startTime,
+                    wasAlternateProtocolAvailable: false,
+                    wasFetchedViaSpdy: true,
+                    wasNpnNegotiated: true
+                };
+            };
+
+            window.chrome.csi = function() {
+                return {
+                    onloadT: startTime * 1000 + 200,
+                    pageT: performance.now(),
+                    startE: startTime * 1000,
+                    tran: 15
+                };
+            };
+
+            if (!window.chrome.app) {
+                window.chrome.app = {
+                    isInstalled: false,
+                    InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' },
+                    RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' },
+                    getDetails: function() { return null; },
+                    getIsInstalled: function() { return false; },
+                    installState: function(cb) { if (cb) cb('not_installed'); },
+                    runningState: function() { return 'cannot_run'; }
+                };
+            }
+        }
+
+        // --- 2. Fix navigator.userAgentData.brands ---
+        // Electron/Chromium reports only "Chromium" and "Not:A-Brand".
+        // Real Chrome adds "Google Chrome". Override the entire object.
+        if (navigator.userAgentData) {
+            var origUAD = navigator.userAgentData;
+            var chromeVer = '156';
+            var ua = navigator.userAgent;
+            var m = ua.match(/Chrome\/(\d+)/);
+            if (m) chromeVer = m[1];
+
+            var fullChromeVer = chromeVer + '.0.0.0';
+            var m2 = ua.match(/Chrome\/([\d.]+)/);
+            if (m2) fullChromeVer = m2[1];
+
+            var fixedBrands = [
+                { brand: 'Chromium', version: chromeVer },
+                { brand: 'Not.A/Brand', version: '24' },
+                { brand: 'Google Chrome', version: chromeVer }
+            ];
+
+            var fixedFullVersionList = [
+                { brand: 'Chromium', version: fullChromeVer },
+                { brand: 'Not.A/Brand', version: '24.0.0.0' },
+                { brand: 'Google Chrome', version: fullChromeVer }
+            ];
+
+            var uadProxy = {
+                get brands() { return fixedBrands; },
+                get mobile() { return origUAD.mobile; },
+                get platform() { return origUAD.platform; },
+                getHighEntropyValues: function(hints) {
+                    return origUAD.getHighEntropyValues(hints).then(function(vals) {
+                        vals.brands = fixedBrands;
+                        if (vals.fullVersionList) {
+                            vals.fullVersionList = fixedFullVersionList;
+                        }
+                        return vals;
+                    });
+                },
+                toJSON: function() {
+                    return { brands: fixedBrands, mobile: origUAD.mobile, platform: origUAD.platform };
+                }
+            };
+
+            try {
+                Object.defineProperty(navigator, 'userAgentData', {
+                    get: function() { return uadProxy; },
+                    configurable: true
+                });
+            } catch(e) {}
+        }
+
+        // --- 3. Fix screen dimensions ---
+        // Electron viewport emulation sets screen.width/height to 0.
+        var screenOverrides = {
+            width: 1920, height: 1080,
+            availWidth: 1920, availHeight: 1032
+        };
+
+        try {
+            if (screen.width === 0) {
+                Object.keys(screenOverrides).forEach(function(prop) {
+                    try {
+                        Object.defineProperty(screen, prop, {
+                            get: function() { return screenOverrides[prop]; },
+                            configurable: true
+                        });
+                    } catch(e) {}
+                });
+            }
+        } catch(e) {}
+
+        // --- 4. Fix window.outerWidth / outerHeight ---
+        // Electron sets these to 0 or equal to inner dims in viewport-emulated
+        // webContents. In a real browser, outer > inner (window chrome adds ~177px).
+        try {
+            if (window.outerWidth === 0 || window.outerWidth === window.innerWidth) {
+                Object.defineProperty(window, 'outerWidth', {
+                    get: function() {
+                        return screen.availWidth || window.innerWidth || 1280;
+                    },
+                    configurable: true
+                });
+            }
+            if (window.outerHeight === 0 || window.outerHeight <= window.innerHeight) {
+                Object.defineProperty(window, 'outerHeight', {
+                    get: function() {
+                        return screen.availHeight || ((window.innerHeight || 600) + 177);
+                    },
+                    configurable: true
+                });
+            }
+        } catch(e) {}
+
+        // --- 5. Fix devicePixelRatio ---
+        // Electron viewport emulation forces DPR to 1. Most modern displays are 1.25-2.0.
+        try {
+            if (window.devicePixelRatio === 1) {
+                var origScreenWidth = Object.getOwnPropertyDescriptor(Screen.prototype, 'width');
+                var isEmulated = !origScreenWidth || screen.width === 0 ||
+                    screen.width === screenOverrides.width;
+                if (isEmulated) {
+                    Object.defineProperty(window, 'devicePixelRatio', {
+                        get: function() { return 1.5; },
+                        configurable: true
+                    });
+                }
+            }
+        } catch(e) {}
+
+        // --- 6. Fix navigator.permissions.query ---
+        // Electron returns 'denied' for everything. Chrome returns 'prompt'.
+        if (navigator.permissions && navigator.permissions.query) {
+            var origQuery = navigator.permissions.query.bind(navigator.permissions);
+            navigator.permissions.query = function(desc) {
+                return origQuery(desc).then(function(result) {
+                    if (result.state === 'denied') {
+                        try {
+                            Object.defineProperty(result, 'state', {
+                                get: function() {
+                                    if (desc.name === 'clipboard-write') return 'granted';
+                                    return 'prompt';
+                                },
+                                configurable: true
+                            });
+                        } catch(e) {}
+                    }
+                    return result;
+                });
+            };
+        }
+
+        // --- 7. Fix Notification.permission ---
+        // Electron: 'denied'. Chrome (no user action): 'default'.
+        if (typeof Notification !== 'undefined') {
+            try {
+                Object.defineProperty(Notification, 'permission', {
+                    get: function() { return 'default'; },
+                    configurable: true
+                });
+            } catch(e) {}
+        }
+
+        // --- 8. Fix document.hasFocus() ---
+        // The preview browser is often not focused. Override to return true.
+        try {
+            document.hasFocus = function() {
+                return !document.hidden;
+            };
+        } catch(e) {}
+
+        // --- 9. Fix navigator.languages ---
+        // Electron: ["he","en-US"]. Chrome: ["he","en-US","en"].
+        try {
+            var langs = navigator.languages ? Array.from(navigator.languages) : ['en-US'];
+            var last = langs[langs.length - 1];
+            if (last && last.includes('-')) {
+                var base = last.split('-')[0];
+                if (langs.indexOf(base) === -1) {
+                    langs.push(base);
+                    Object.defineProperty(navigator, 'languages', {
+                        get: function() { return Object.freeze(langs); },
+                        configurable: true
+                    });
+                }
+            }
+        } catch(e) {}
+
+    } catch (e) { try { console.error('[Claude Browser FP Renderer]', e); } catch (_) {} }
+})();
+// --- CLAUDE BROWSER FP RENDERER END ---
+'@
+
+# Main-process side: fixes User-Agent, sec-ch-ua headers, accept-language.
+# Source: src/browser-fp-main.js, spliced in by tools/build-payload.ps1.
+$BROWSER_FP_MAIN_CODE = @'
+// --- CLAUDE BROWSER FP MAIN START ---
+// Browser Fingerprint Main Process Patch
+// Fixes the User-Agent, sec-ch-ua headers, accept-language, and permission
+// defaults for the preview browser sessions (persist:launch-preview-*).
+//
+// Root cause: the app's UA cleanup function exists and works, but the condition
+// that invokes it checks includes(" Electron/") which never matches because
+// productName is "Claude" (UA has "Claude/" instead of "Electron/").
+//
+// Optional feature: enabled via -FixBrowserFingerprint switch in patch.ps1.
+// When disabled this code is not injected at all.
+;(function(){
+    try {
+        if (global.__claudeBrowserFpPatched) return;
+        global.__claudeBrowserFpPatched = true;
+
+        var electron = require('electron');
+        var app = electron.app;
+
+        function cleanUA(ua) {
+            if (!ua) return ua;
+            return ua
+                .replace(/\s(?!(?:Mozilla|AppleWebKit|Chrome|Safari)\/)[^\s/()]+\/[^\s()]+/g, '')
+                .replace(/\sMSIX$/, '');
+        }
+
+        function extractChromeVersion(ua) {
+            var m = ua && ua.match(/Chrome\/(\d+)/);
+            return m ? m[1] : '156';
+        }
+
+        var patchedSessions = new WeakSet();
+
+        app.on('session-created', function(ses) {
+            if (patchedSessions.has(ses)) return;
+            patchedSessions.add(ses);
+
+            var ua = ses.getUserAgent();
+            if (!ua || (!ua.includes(' Claude/') && !ua.includes(' MSIX'))) return;
+
+            var cleanedUA = cleanUA(ua);
+            var chromeVer = extractChromeVersion(ua);
+            ses.setUserAgent(cleanedUA);
+
+            ses.webRequest.onBeforeSendHeaders(function(details, callback) {
+                var headers = details.requestHeaders;
+
+                if (headers['sec-ch-ua'] || headers['Sec-Ch-Ua']) {
+                    var key = headers['sec-ch-ua'] ? 'sec-ch-ua' : 'Sec-Ch-Ua';
+                    var val = headers[key];
+                    if (val && !val.includes('Google Chrome')) {
+                        headers[key] = '"Chromium";v="' + chromeVer +
+                            '", "Not.A/Brand";v="24", "Google Chrome";v="' + chromeVer + '"';
+                    }
+                }
+
+                var fvlKey = headers['sec-ch-ua-full-version-list'] ? 'sec-ch-ua-full-version-list' :
+                             headers['Sec-Ch-Ua-Full-Version-List'] ? 'Sec-Ch-Ua-Full-Version-List' : null;
+                if (fvlKey) {
+                    var fvl = headers[fvlKey];
+                    if (fvl && !fvl.includes('Google Chrome')) {
+                        var fullVer = ua.match(/Chrome\/([\d.]+)/);
+                        var fv = fullVer ? fullVer[1] : chromeVer + '.0.0.0';
+                        headers[fvlKey] = '"Chromium";v="' + fv +
+                            '", "Not.A/Brand";v="24.0.0.0", "Google Chrome";v="' + fv + '"';
+                    }
+                }
+
+                var alKey = headers['accept-language'] ? 'accept-language' :
+                            headers['Accept-Language'] ? 'Accept-Language' : null;
+                if (alKey) {
+                    var al = headers[alKey];
+                    if (al && !/;q=/.test(al)) {
+                        var langs = al.split(',').map(function(l) { return l.trim(); });
+                        if (langs.length <= 2) {
+                            headers[alKey] = langs[0] + ',en-US;q=0.9,en;q=0.8';
+                        }
+                    }
+                }
+
+                var uaKey = headers['user-agent'] ? 'user-agent' :
+                            headers['User-Agent'] ? 'User-Agent' : null;
+                if (uaKey && headers[uaKey]) {
+                    var h = headers[uaKey];
+                    if (h.includes(' Claude/') || h.includes(' MSIX')) {
+                        headers[uaKey] = cleanUA(h);
+                    }
+                }
+
+                callback({ requestHeaders: headers });
+            });
+
+            ses.setPermissionCheckHandler(function(webContents, permission, requestingOrigin, details) {
+                return false;
+            });
+
+            ses.setPermissionRequestHandler(function(webContents, permission, callback) {
+                callback(false);
+            });
+        });
+
+    } catch (e) { try { console.error('[Claude Browser FP Main]', e); } catch (_) {} }
+})();
+// --- CLAUDE BROWSER FP MAIN END ---
+'@
+
 # Direct ASAR patcher (source: src/asar-patch.cjs, spliced in by
 # tools/build-payload.ps1). Run with node.exe from the ACL-locked state dir: edits
 # only the injected JS entries and keeps app.asar.unpacked entries external.
@@ -1710,6 +2063,100 @@ function Set-CustomFontMenu {
     }
 
     Write-Host "The font takes effect the next time the patch is applied." -ForegroundColor Yellow
+    $apply = Read-Host "Apply the patch now? This closes Claude Desktop (Y/n)"
+    if ($apply -ne 'n' -and $apply -ne 'N') {
+        try { Install-Patch } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
+    }
+}
+
+# OPTIONAL BROWSER FINGERPRINT FIX
+# -----------------------------------------------------------------------------
+# Makes the built-in preview browser's fingerprint match a real Chrome browser.
+# Helps pass anti-bot checks (e.g. Cloudflare Turnstile) that detect Electron.
+$script:BrowserFpFile = Join-Path $global:RtlStateDir 'browser-fp.txt'
+
+function Get-BrowserFpConfig {
+    if (Test-Path $script:BrowserFpFile) {
+        try {
+            $val = ([System.IO.File]::ReadAllText($script:BrowserFpFile)).Trim().ToLowerInvariant()
+            if ($val -eq 'on' -or $val -eq 'off') { return $val }
+        } catch { }
+    }
+    return 'off'
+}
+
+function Save-BrowserFpConfig([string]$state) {
+    if (-not (Test-Path $global:RtlStateDir)) { New-Item -ItemType Directory -Path $global:RtlStateDir -Force | Out-Null }
+    [System.IO.File]::WriteAllText($script:BrowserFpFile, $state, [System.Text.UTF8Encoding]::new($false))
+}
+
+function Resolve-BrowserFp {
+    $val = $script:FixBrowserFingerprint
+    if (-not $val) {
+        try {
+            $val = (Get-ItemProperty -Path $script:CustomFontStageKey -Name 'BrowserFpPending' -ErrorAction Stop).BrowserFpPending
+        } catch { $val = $null }
+    }
+    Remove-ItemProperty -Path $script:CustomFontStageKey -Name 'BrowserFpPending' -ErrorAction SilentlyContinue
+
+    if ($val) {
+        $val = $val.Trim().ToLowerInvariant()
+        if ($val -eq 'on' -or $val -eq 'true' -or $val -eq '1' -or $val -eq 'yes') {
+            Save-BrowserFpConfig 'on'
+            Write-Log 'Browser fingerprint fix enabled and persisted for future re-patches.'
+            return 'on'
+        }
+        if ($val -eq 'off' -or $val -eq 'false' -or $val -eq '0' -or $val -eq 'no' -or $val -eq 'none') {
+            Save-BrowserFpConfig 'off'
+            Write-Log 'Browser fingerprint fix disabled; persisted config cleared.'
+            return 'off'
+        }
+        Write-Warn "Ignoring -FixBrowserFingerprint '$val': must be 'on' or 'off'."
+    }
+
+    return Get-BrowserFpConfig
+}
+
+function Set-BrowserFpMenu {
+    Write-Host "`n--- Browser Fingerprint Fix (optional) ---" -ForegroundColor Cyan
+    $current = Get-BrowserFpConfig
+    if ($current -eq 'on') {
+        Write-Host "Current: ON  (preview browser mimics real Chrome)" -ForegroundColor Green
+    } else {
+        Write-Host "Current: OFF  (default Electron fingerprint)" -ForegroundColor DarkGray
+    }
+    Write-Host ""
+    Write-Host "When enabled, the built-in browser's fingerprint is modified to match"
+    Write-Host "a real Chrome browser. This helps pass anti-bot challenges like Cloudflare"
+    Write-Host "Turnstile on sites opened in the preview browser."
+    Write-Host ""
+    Write-Host "Fixes: User-Agent, sec-ch-ua headers, window.chrome, userAgentData,"
+    Write-Host "screen dimensions, devicePixelRatio, permissions, Notification.permission,"
+    Write-Host "document.hasFocus, and navigator.languages."
+    Write-Host ""
+    Write-Host "NOTE: TLS fingerprinting (JA3/JA4) and canvas fingerprinting cannot be"
+    Write-Host "patched from JS. Some anti-bot systems may still detect Electron."
+    Write-Host ""
+    if ($current -eq 'on') {
+        $toggle = Read-Host "Disable the browser fingerprint fix? (y/N)"
+        if ($toggle -eq 'y' -or $toggle -eq 'Y') {
+            Save-BrowserFpConfig 'off'
+            Write-Success 'Browser fingerprint fix disabled.'
+        } else {
+            Write-Host 'No change.' -ForegroundColor DarkGray
+            return
+        }
+    } else {
+        $toggle = Read-Host "Enable the browser fingerprint fix? (Y/n)"
+        if ($toggle -eq 'n' -or $toggle -eq 'N') {
+            Write-Host 'No change.' -ForegroundColor DarkGray
+            return
+        }
+        Save-BrowserFpConfig 'on'
+        Write-Success 'Browser fingerprint fix enabled.'
+    }
+
+    Write-Host "The fix takes effect the next time the patch is applied." -ForegroundColor Yellow
     $apply = Read-Host "Apply the patch now? This closes Claude Desktop (Y/n)"
     if ($apply -ne 'n' -and $apply -ne 'N') {
         try { Install-Patch } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
@@ -3490,6 +3937,19 @@ function Install-PatchCore {
         }
         $RendererInjection = $RTL_INJECTION_CODE.Replace('__RTL_CUSTOM_FONT__', $FontCfg.Name).Replace('__RTL_CUSTOM_FONT_SCOPE__', $FontCfg.Scope)
 
+        # Optional browser fingerprint fix: when enabled, append the FP renderer
+        # payload to the RTL renderer payload (runs in the same IIFE injection) and
+        # append the FP main payload to the RTL main payload. When disabled, the
+        # renderer payload's __BROWSER_FP_ENABLED__ placeholder stays as-is and
+        # the guard bails out immediately.
+        $BrowserFpState = Resolve-BrowserFp
+        $MainInjection = $MAIN_INJECTION_CODE
+        if ($BrowserFpState -eq 'on') {
+            Write-Success 'Browser fingerprint fix enabled (preview browser mimics real Chrome; disable with -FixBrowserFingerprint off)'
+            $RendererInjection = $RendererInjection + "`n" + $BROWSER_FP_RENDERER_CODE.Replace("'__BROWSER_FP_ENABLED__'", "'on'")
+            $MainInjection = $MainInjection + "`n" + $BROWSER_FP_MAIN_CODE
+        }
+
         # Direct edit, no extraction: the helper streams every untouched entry across,
         # injects the renderer payload / main-process switch, keeps unpacked native
         # modules external, and verifies integrity on input and output. It creates
@@ -3502,7 +3962,7 @@ function Install-PatchCore {
         $MainFile     = Join-Path $WorkDir 'main-payload.js'
         [System.IO.File]::WriteAllText($HelperFile, $ASAR_HELPER_CODE, $utf8NoBom)
         [System.IO.File]::WriteAllText($RendererFile, $RendererInjection, $utf8NoBom)
-        [System.IO.File]::WriteAllText($MainFile, $MAIN_INJECTION_CODE, $utf8NoBom)
+        [System.IO.File]::WriteAllText($MainFile, $MainInjection, $utf8NoBom)
 
         $TmpAsarPath = "$AsarPath.new"
         if (Test-Path -LiteralPath $TmpAsarPath) { Remove-Item -LiteralPath $TmpAsarPath -Force }
@@ -4047,9 +4507,12 @@ function Show-Menu {
     Write-Host ""
     Write-Host "  Extras" -ForegroundColor DarkCyan
     Write-Host "    6. Set a Custom Text Font (All / Hebrew / Arabic-Persian)" -ForegroundColor White
-    Write-Host "    7. Exit" -ForegroundColor DarkGray
+    $fpState = Get-BrowserFpConfig
+    $fpLabel = if ($fpState -eq 'on') { 'ON' } else { 'OFF' }
+    Write-Host "    7. Browser Fingerprint Fix [$fpLabel]" -ForegroundColor White
+    Write-Host "    8. Exit" -ForegroundColor DarkGray
 
-    $choice = Read-Host "`nEnter your choice (1-7)"
+    $choice = Read-Host "`nEnter your choice (1-8)"
 
     if ($choice -eq '1' -or $choice -eq '2') {
         Write-Host "`nWARNING: This will automatically close Claude Desktop and its background services." -ForegroundColor Yellow
@@ -4096,7 +4559,13 @@ function Show-Menu {
         $null = Read-Host
         Show-Menu
     }
-    elseif ($choice -eq '7') { Exit }
+    elseif ($choice -eq '7') {
+        try { Set-BrowserFpMenu } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
+        Write-Host "`nPress Enter to return to menu..."
+        $null = Read-Host
+        Show-Menu
+    }
+    elseif ($choice -eq '8') { Exit }
     else { Show-Menu }
 }
 

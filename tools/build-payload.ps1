@@ -25,13 +25,15 @@
 #>
 $ErrorActionPreference = 'Stop'
 
-$repoRoot   = Split-Path -Parent $PSScriptRoot
-$corePath   = Join-Path $repoRoot 'src\rtl-core.js'
-$payPath    = Join-Path $repoRoot 'src\rtl-payload.js'
-$helperPath = Join-Path $repoRoot 'src\asar-patch.cjs'
-$patchPath  = Join-Path $repoRoot 'patch.ps1'
+$repoRoot       = Split-Path -Parent $PSScriptRoot
+$corePath       = Join-Path $repoRoot 'src\rtl-core.js'
+$payPath        = Join-Path $repoRoot 'src\rtl-payload.js'
+$helperPath     = Join-Path $repoRoot 'src\asar-patch.cjs'
+$fpRendererPath = Join-Path $repoRoot 'src\browser-fp-renderer.js'
+$fpMainPath     = Join-Path $repoRoot 'src\browser-fp-main.js'
+$patchPath      = Join-Path $repoRoot 'patch.ps1'
 
-foreach ($p in @($corePath, $payPath, $helperPath, $patchPath)) {
+foreach ($p in @($corePath, $payPath, $helperPath, $fpRendererPath, $fpMainPath, $patchPath)) {
     if (-not (Test-Path $p)) { Write-Host "Missing: $p" -ForegroundColor Red; exit 1 }
 }
 
@@ -94,6 +96,43 @@ if (-not [regex]::IsMatch($updated, $helperPattern)) {
 }
 $helperEvaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) $helperBlock }
 $updated = [regex]::Replace($updated, $helperPattern, $helperEvaluator, [System.Text.RegularExpressions.RegexOptions]::Singleline)
+
+# Browser fingerprint renderer payload: same ASCII + here-string checks as the
+# ASAR helper, then splice between the CLAUDE BROWSER FP RENDERER markers.
+$fpRenderer = (Read-Lf $fpRendererPath).TrimEnd("`n")
+if ($fpRenderer -match '[^\x00-\x7F]') {
+    Write-Host "src/browser-fp-renderer.js contains non-ASCII characters - aborting." -ForegroundColor Red; exit 1
+}
+if ($fpRenderer -match "(?m)^'@") {
+    Write-Host "src/browser-fp-renderer.js has a line starting with '@ - aborting." -ForegroundColor Red; exit 1
+}
+& node --check $fpRendererPath
+if (-not $?) { Write-Host "node --check failed on src/browser-fp-renderer.js - aborting." -ForegroundColor Red; exit 1 }
+$fpRendererBlock = "// --- CLAUDE BROWSER FP RENDERER START ---`n" + $fpRenderer + "`n// --- CLAUDE BROWSER FP RENDERER END ---"
+$fpRendererPattern = '(?s)// --- CLAUDE BROWSER FP RENDERER START ---.*?// --- CLAUDE BROWSER FP RENDERER END ---'
+if (-not [regex]::IsMatch($updated, $fpRendererPattern)) {
+    Write-Host "BROWSER FP RENDERER markers not found in patch.ps1" -ForegroundColor Red; exit 1
+}
+$fpRendererEvaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) $fpRendererBlock }
+$updated = [regex]::Replace($updated, $fpRendererPattern, $fpRendererEvaluator, [System.Text.RegularExpressions.RegexOptions]::Singleline)
+
+# Browser fingerprint main payload.
+$fpMain = (Read-Lf $fpMainPath).TrimEnd("`n")
+if ($fpMain -match '[^\x00-\x7F]') {
+    Write-Host "src/browser-fp-main.js contains non-ASCII characters - aborting." -ForegroundColor Red; exit 1
+}
+if ($fpMain -match "(?m)^'@") {
+    Write-Host "src/browser-fp-main.js has a line starting with '@ - aborting." -ForegroundColor Red; exit 1
+}
+& node --check $fpMainPath
+if (-not $?) { Write-Host "node --check failed on src/browser-fp-main.js - aborting." -ForegroundColor Red; exit 1 }
+$fpMainBlock = "// --- CLAUDE BROWSER FP MAIN START ---`n" + $fpMain + "`n// --- CLAUDE BROWSER FP MAIN END ---"
+$fpMainPattern = '(?s)// --- CLAUDE BROWSER FP MAIN START ---.*?// --- CLAUDE BROWSER FP MAIN END ---'
+if (-not [regex]::IsMatch($updated, $fpMainPattern)) {
+    Write-Host "BROWSER FP MAIN markers not found in patch.ps1" -ForegroundColor Red; exit 1
+}
+$fpMainEvaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) $fpMainBlock }
+$updated = [regex]::Replace($updated, $fpMainPattern, $fpMainEvaluator, [System.Text.RegularExpressions.RegexOptions]::Singleline)
 
 # Sanity guard: never write a suspiciously small file (protects against any
 # upstream failure that could otherwise truncate patch.ps1).
