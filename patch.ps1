@@ -1383,6 +1383,9 @@ $BROWSER_FP_MAIN_CODE = @'
             if (patchedSessions.has(ses)) return;
             patchedSessions.add(ses);
 
+            var storagePath = ses.storagePath || '';
+            if (!storagePath.includes('launch-preview')) return;
+
             var ua = ses.getUserAgent();
             if (!ua || (!ua.includes(' Claude/') && !ua.includes(' MSIX'))) return;
 
