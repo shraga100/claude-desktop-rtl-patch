@@ -347,5 +347,69 @@ try { $qe = Set-ConsoleQuickEdit $false } catch { $threw = $true }
 Assert (-not $threw) 'Set-ConsoleQuickEdit never throws (here: no interactive console)'
 if ($null -ne $qe) { $null = Set-ConsoleQuickEdit $true $qe }
 
+# --- -Rtl option and the interactive menu --------------------------------------------
+Write-Host "`n-Rtl option and menu"
+$menuRoot = Join-Path ([IO.Path]::GetTempPath()) ("rtl-menu-" + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $menuRoot
+$savedStateDir = $global:RtlStateDir
+try {
+    $global:RtlStateDir = $menuRoot
+    $script:RtlFile = Join-Path $menuRoot 'rtl.txt'
+    $script:CustomFontStageKey = 'HKCU:\Software\ClaudeRtlPatch-test-does-not-exist'
+    $script:HebrewUiFile = Join-Path $menuRoot 'hebrew-ui.txt'
+    foreach ($n in 'ConvertTo-OnOff', 'Get-RtlConfig', 'Save-RtlConfig', 'Resolve-Rtl',
+                   'ConvertTo-HebrewUiState', 'Get-HebrewUiConfig', 'Save-HebrewUiConfig', 'Resolve-HebrewUi', 'Set-HebrewUiMenu',
+                   'Get-MenuSettingsKey', 'Write-MenuSetting', 'Wait-MenuEnter', 'Show-Menu') { Import-PatchFunction $n }
+    function Write-Log { }
+    function Write-Warn { }
+    function Write-Success { }
+
+    Assert ((Get-HebrewUiConfig) -eq 'off') 'Hebrew interface is off by default'
+    $script:HebrewUi = 'Menu'
+    Assert ((Resolve-HebrewUi) -eq 'menu' -and (Get-HebrewUiConfig) -eq 'menu') '-HebrewUi menu is applied and persisted'
+    $script:HebrewUi = 'on'
+    Assert ((Resolve-HebrewUi) -eq 'auto') "-HebrewUi on means auto"
+    $script:HebrewUi = 'maybe'
+    Assert ((Resolve-HebrewUi) -eq 'auto') 'an unknown -HebrewUi value keeps the saved choice'
+    $script:HebrewUi = $null
+    Save-HebrewUiConfig 'off'
+
+    Assert ((Get-RtlConfig) -eq 'on') 'RTL text fix is on by default'
+    $script:Rtl = 'OFF'
+    Assert ((Resolve-Rtl) -eq 'off' -and (Get-RtlConfig) -eq 'off') '-Rtl off is applied and persisted'
+    $script:Rtl = 'maybe'
+    Assert ((Resolve-Rtl) -eq 'off') 'an unknown -Rtl value keeps the saved choice'
+    $script:Rtl = $null
+    Assert ((Resolve-Rtl) -eq 'off') 'no -Rtl: the saved choice is used'
+    Save-RtlConfig 'on'
+
+    # Menu: render, switch A and D, then exit. Every external effect is mocked.
+    $script:Fp = 'off'
+    function Get-MenuPatchStatus { @{ Text = 'Claude 1.0 -- not patched.'; Color = 'Yellow' } }
+    function Get-CustomFontConfig { @{ Name = ''; Scope = '' } }
+    function Get-ForceEnLocaleConfig { 'off' }
+    function Get-BrowserFpConfig { $script:Fp }
+    function Save-BrowserFpConfig($s) { $script:Fp = $s }
+    function Get-ScheduledTask { [CmdletBinding()] param($TaskName) }
+    function Clear-Host { }
+    function Write-Host { $script:MenuOut += , ($args -join ' ') }
+    function Install-Patch { $script:Installed = $true }
+    $script:Answers = [System.Collections.Queue]::new(@('a', 'D', 'e', '1', '', 'zz', '0'))
+    function Read-Host { $script:Answers.Dequeue() }
+    $script:MenuOut = @(); $script:Installed = $false
+    Show-Menu
+    Remove-Item function:Write-Host
+    Assert ((Get-RtlConfig) -eq 'off') "menu: 'a' switches the RTL text fix off"
+    Assert ($script:Fp -eq 'on') "menu: 'D' switches the fingerprint fix on"
+    Assert ((Get-HebrewUiConfig) -eq 'auto') "menu: 'E' then 1 switches the Hebrew interface to auto"
+    Assert (@($script:MenuOut | Where-Object { $_ -like '*Hebrew interface (official)*' }).Count -ge 1) 'menu: lists the Hebrew interface option'
+    Assert (-not $script:Installed) 'menu: exits on 0 without applying anything'
+    Assert (@($script:MenuOut | Where-Object { $_ -like '*Settings changed*' }).Count -ge 1) 'menu: says when settings changed'
+    Assert ($script:Answers.Count -eq 0) 'menu: unknown input just redraws'
+} finally {
+    $global:RtlStateDir = $savedStateDir
+    Remove-Item -LiteralPath $menuRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 if ($failures -gt 0) { Write-Host "`n$failures check(s) failed." -ForegroundColor Red; exit 1 }
 Write-Host "`nAll patch helper checks passed." -ForegroundColor Green

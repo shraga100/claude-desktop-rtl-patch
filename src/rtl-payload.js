@@ -37,6 +37,9 @@
         if (CUSTOM_FONT.indexOf('__') === 0) CUSTOM_FONT = '';
         var CUSTOM_FONT_SCOPE = '__RTL_CUSTOM_FONT_SCOPE__';
         if (CUSTOM_FONT_SCOPE.indexOf('__') === 0) CUSTOM_FONT_SCOPE = 'arabic';
+        // 'off' (patch.ps1 -Rtl off): only the custom font is applied, and text
+        // direction is left to Claude. Anything else, unreplaced included, is on.
+        var RTL_TEXT = '__RTL_TEXT_MODE__' !== 'off';
 
         function isNativeDir(el) {
             return el.hasAttribute('dir') && !el.hasAttribute(MANAGED_FLAG);
@@ -544,7 +547,7 @@
         }
 
         function init() {
-            injectStyles();
+            if (RTL_TEXT) injectStyles();
             if (CUSTOM_FONT) {
                 injectCustomFont();
                 // The SPA's stylesheets stream in after DOMContentLoaded; re-scan on a
@@ -554,6 +557,7 @@
                     document.fonts.ready.then(function() { injectCustomFont(); });
                 }
             }
+            if (!RTL_TEXT) return;
             processAll();
 
             // Input box live direction switching

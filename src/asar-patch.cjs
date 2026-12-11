@@ -228,6 +228,12 @@ function patchArchive(source, dest, rendererPayload, mainPayload) {
             if (!f.key.startsWith(BUILD_DIR) || !f.key.endsWith('.js')) continue;
             if (SKIP.has(leaf(f.key))) { report.skipped.push(f.key); continue; }
             const isMain = f.key === report.mainEntry;
+            // An empty payload means that half is off (e.g. -Rtl off with no font):
+            // leave those files byte-for-byte untouched.
+            if (!(isMain ? mainPayload : rendererPayload)) {
+                if (isMain) report.main = 'none';
+                continue;
+            }
             const text = decodeUtf8(read(f));
             if (text === null) { report.notUtf8.push(f.key); continue; }
             const patched = isMain ? inject(text, mainPayload, MAIN_MARKER) : inject(text, rendererPayload, RENDERER_MARKER);

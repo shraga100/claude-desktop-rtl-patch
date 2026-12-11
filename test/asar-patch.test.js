@@ -112,6 +112,28 @@ test('injects renderer and main payloads, leaves everything else byte-identical'
     assert.strictEqual(after.header.files['.vite'].files.build.files['mainWindow.js'].integrity.blockSize, 16);
 });
 
+test('an empty payload leaves its files untouched (-Rtl off, fingerprint or font only)', t => {
+    const dir = tmpDir(t);
+    const src = path.join(dir, 'app.asar');
+    buildArchive(src);
+    const before = open(src);
+
+    const mainOnly = path.join(dir, 'main-only.asar');
+    const r1 = asar.patchArchive(src, mainOnly, '', MAIN);
+    assert.strictEqual(r1.main, 'injected');
+    assert.strictEqual(r1.injected.length, 0);
+    const a1 = open(mainOnly);
+    for (const key of ['.vite/build/mainWindow.js', '.vite/build/sloppy.js', '.vite/build/bom.js', '.vite/build/empty.js']) {
+        assert.ok(a1.content(key).equals(before.content(key)), key);
+    }
+
+    const rendererOnly = path.join(dir, 'renderer-only.asar');
+    const r2 = asar.patchArchive(src, rendererOnly, RENDERER, '');
+    assert.strictEqual(r2.main, 'none');
+    assert.strictEqual(r2.injected.length, 4);
+    assert.ok(open(rendererOnly).content('.vite/build/index.pre.js').equals(before.content('.vite/build/index.pre.js')));
+});
+
 test('reports whether Claude still matches what the fingerprint fix assumes', t => {
     const B = (s) => Buffer.from(s, 'latin1');
     const preview = B('let s=t.session.fromPartition(`launch-preview-${id}`);');
@@ -125,7 +147,7 @@ test('reports whether Claude still matches what the fingerprint fix assumes', t 
     const dir = tmpDir(t);
     const src = path.join(dir, 'app.asar');
     buildArchive(src);
-    const r = asar.patchArchive(src, path.join(dir, 'out.asar'), RENDERER, MAIN);
+    const r = asar.patchArchive(src, path.join(dir, 'out.asar'), '', MAIN);
     assert.deepStrictEqual(r.assumptions, { previewSessions: false, uaReset: 'unused' });
 });
 

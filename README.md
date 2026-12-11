@@ -34,6 +34,7 @@ Auto-detects RTL text and aligns direction where it should, without breaking Eng
 - **Auto-detects RTL text** in Claude's responses and the input box, and aligns the direction in real time, even while a reply is still streaming.
 - **Handles code, math formulas, and tables** — code blocks and LaTeX (`$x^2$`, `$$…$$`) stay left-to-right inside Hebrew, and Hebrew tables read right-to-left.
 - **Fixes the broken window UI on RTL systems** (see the note below).
+- **Optional: Claude's interface in Hebrew.** Unlocks Anthropic's own Hebrew translation of the menus and settings, which Claude ships but hides ([details](#-optional-claudes-interface-in-hebrew)).
 - **Backs up every file it touches**, with one-click restore and automatic rollback if anything goes wrong.
 - **Stays applied across updates** (optional), via a desktop shortcut or a background auto-updater.
 
@@ -50,7 +51,7 @@ Open **Windows PowerShell** and run:
 irm https://raw.githubusercontent.com/shraga100/claude-desktop-rtl-patch/main/install.ps1 | iex
 ```
 
-A UAC prompt will appear. Click **Yes** to grant administrator privileges, then choose **1. Install** from the menu.
+A UAC prompt will appear. Click **Yes** to grant administrator privileges, then choose **1** (apply the patch) from the menu.
 
 > [!TIP]
 > Prefer not to pipe to `iex`? Download `patch.ps1` from the repo, right-click it, and choose **Run with PowerShell**.
@@ -72,17 +73,43 @@ A UAC prompt will appear. Click **Yes** to grant administrator privileges, then 
 
 ## 🎛️ Menu options
 
-When you run the script, you get an interactive menu:
+When you run the script, you get an interactive menu in two parts. The top line shows your Claude version and whether the patch is applied.
 
-| # | Option | What it does |
-| :---: | :--- | :--- |
-| **1** | Install Smart RTL Patch | Backs up the originals and injects RTL support |
-| **2** | Restore Original State | Reverts every change the patch made |
-| **3** | Create 'Quick Update' Shortcut | Adds a desktop shortcut for one-click re-patching |
-| **4** | Enable Auto Re-Patch | Installs a background watcher that re-patches after each Claude update |
-| **5** | Disable Auto Re-Patch | Removes that background watcher |
-| **6** | Set a Custom Text Font | Renders all text — or only Hebrew, or only Arabic/Persian — in an installed font of your choice |
-| **7** | Exit | Close the patcher |
+**What the patch does:** type a letter to switch a feature on or off. The choice is saved and used every time the patch is applied, including automatic re-patches after Claude updates. Nothing changes in Claude until you choose **1**.
+
+| Key | Feature | Default | What it does |
+| :---: | :--- | :---: | :--- |
+| **A** | Hebrew/Arabic text direction | ON | Right-aligns Hebrew/Arabic text in chats; code and English stay left-to-right |
+| **B** | Custom text font | OFF | Shows text in a font you installed ([details](#-optional-custom-text-font)). Works with A off too |
+| **C** | Window layout left-to-right | OFF | Stops Claude 19+ from flipping its sidebar and title bar on Hebrew/Arabic Windows ([details](#️-keep-the-layout-ltr-on-hebrewarabic-windows-optional)) |
+| **D** | Built-in browser fingerprint fix | OFF | Helps sites in Claude's built-in browser pass bot checks such as Cloudflare ([details](#-optional-built-in-browser-fingerprint-fix)) |
+| **E** | Hebrew interface (official) | OFF | Unlocks Anthropic's own Hebrew translation of Claude's menus and settings ([details](#-optional-claudes-interface-in-hebrew)) |
+
+**Actions**
+
+| # | Action |
+| :---: | :--- |
+| **1** | Apply the patch with these settings (closes and reopens Claude) |
+| **2** | Remove the patch and restore the original Claude |
+| **3** | Create a desktop shortcut that re-applies the patch |
+| **4** | Re-apply automatically after Claude updates (on/off) |
+| **0** | Exit |
+
+Not sure what to pick? Keep the defaults and choose **1**.
+
+### Only some of the features
+
+Each feature can be applied on its own. Switch **A** off for a patch without the text-direction fix, for example only the browser fix or only a font. The same choices are available as parameters (the menu still opens; choose **1**):
+
+| You want | Command |
+| :--- | :--- |
+| Hebrew/Arabic text direction only (the default) | `.\patch.ps1` |
+| Only the browser fingerprint fix | `.\patch.ps1 -Rtl off -FixBrowserFingerprint on` |
+| Only a custom font | `.\patch.ps1 -Rtl off -CustomFont "Heebo" -CustomFontScope hebrew` |
+| Claude's interface in Hebrew, plus text direction | `.\patch.ps1 -HebrewUi auto` |
+| Everything | `.\patch.ps1 -CustomFont "Heebo" -CustomFontScope hebrew -ForceEnglishLocale on -FixBrowserFingerprint on -HebrewUi auto` |
+
+`-Rtl` and `-FixBrowserFingerprint` take `on` or `off`; `-ForceEnglishLocale` also takes `en-GB` / `en-US`; `-HebrewUi` takes `auto`, `menu` or `off`; `-CustomFont none` turns the font off. Whatever you choose, applying the patch edits `app.asar` and re-signs `claude.exe` and `cowork-svc.exe`: that is how anything gets into Claude.
 
 ---
 
@@ -91,7 +118,7 @@ When you run the script, you get an interactive menu:
 Claude Desktop updates often, and each update overwrites the patch. Two optional features keep it effortless:
 
 - **Quick Update shortcut (option 3):** a desktop shortcut named **"Update Claude RTL"**. Double-click it to silently fetch and re-apply the latest patch.
-- **Auto-updater (option 4):** a lightweight Windows scheduled task that detects when a new `claude.exe` version launches, re-applies the patch automatically, and shows a notification when it's done.
+- **Auto-updater (option 4, a switch):** a lightweight Windows scheduled task that detects when a new `claude.exe` version launches, re-applies the patch automatically, and shows a notification when it's done.
 
 ---
 
@@ -110,10 +137,10 @@ Prefer reading in a different typeface? The patch can render Claude's text in an
 1. **Install the font** (one time, no admin needed): download it, extract, select **all** the `.ttf` files, right-click → **Install**.
    - Persian/Arabic — **Vazirmatn**: the latest `vazirmatn-vXX.XXX.zip` from the [official releases page](https://github.com/rastikerdar/vazirmatn/releases) (the `.ttf` files are under `fonts/ttf`).
    - Hebrew — **Heebo** / **Rubik** / **Assistant**: download from [Google Fonts](https://fonts.google.com/).
-2. **Run the patcher** (see [Quick install](#-quick-install) above) and choose **6. Set a Custom Text Font** from the menu.
+2. **Run the patcher** (see [Quick install](#-quick-install) above) and type **B** (Custom text font) in the menu.
 3. Type the font's family name — e.g. `Vazirmatn` or `Heebo` — and press Enter. If the name doesn't look installed, the patcher asks you to re-type it (or confirm using it anyway).
 4. Pick the scope: **1** Arabic/Persian only, **2** Hebrew only, or **3** all text.
-5. Answer **Y** when asked *"Apply the patch now?"* (this closes Claude Desktop and re-applies the patch with the font enabled).
+5. Back in the menu, choose **1** to apply the patch (this closes Claude Desktop and re-applies the patch with the font enabled).
 6. Open Claude Desktop again. The chosen text now renders in your font; everything else is unchanged.
 
 **For scripting/automation**, the same setting is available as parameters:
@@ -130,14 +157,66 @@ Prefer reading in a different typeface? The patch can render Claude's text in an
 - **Scoped by `unicode-range`:** with the Hebrew or Arabic scope, no other script is touched. Code blocks, math and monospace stacks are never overridden in any scope — even in "all text" mode.
 - Glyphs the font doesn't include automatically fall back to Claude's regular fonts, so a Hebrew-only font in "all text" mode is harmless.
 - **Persistent:** the choice is saved (in `ProgramData\ClaudeRtlPatch`) and survives auto re-patches after Claude updates — set it once and forget it.
-- **Disable:** menu option 6 → type `none` (or `.\patch.ps1 -CustomFont none`), then re-apply the patch.
+- **Font only, without the text-direction fix:** switch **A** off in the menu, or add `-Rtl off`.
+- **Disable:** menu letter **B** → type `none` (or `.\patch.ps1 -CustomFont none`), then re-apply the patch.
 - Any family name of letters/digits/spaces/hyphens works, e.g. `"Noto Naskh Arabic"`.
+
+---
+
+## ↔️ Keep the layout LTR on Hebrew/Arabic Windows (optional)
+
+Starting with Claude Desktop 19, when Windows is set to an RTL language (Hebrew, Arabic, Persian...) Claude mirrors its whole window layout — title bar, sidebar and header — even though its interface language is English and no RTL interface translation exists. This comes from Claude itself and happens with or without the patch.
+
+To keep the layout left-to-right, type **C** (Window layout left-to-right) in the menu and choose **1**, or:
+
+```powershell
+.\patch.ps1 -ForceEnglishLocale on      # same as en-GB
+.\patch.ps1 -ForceEnglishLocale en-US
+```
+
+It pins Claude's app locale to an English one:
+
+| Value | Locale | Dates / time | Notes |
+|---|---|---|---|
+| `on`, `en-GB` (or `en-IL`) | `en-GB` | `11/12/2026, 15:05` | Closest to Israeli English: Chromium ships no `en-IL`, and `en-GB` uses the same day/month order and 24h clock |
+| `en-US` | `en-US` | `12/11/26, 3:05 PM` | |
+| `off` | follows Windows | | Layout may be mirrored |
+
+Side effects: websites (including the built-in browser) receive that locale as `Accept-Language`, and dates/numbers inside the app use its formats. Claude's interface text stays in its selected language. Hebrew/Arabic text direction inside chats is unaffected. The choice is saved and survives auto re-patches; turn it off with `-ForceEnglishLocale off` (or **C** in the menu) and re-apply the patch.
+
+---
+
+## 🌐 Optional: built-in browser fingerprint fix
+
+Some sites opened in Claude's built-in browser (the preview pane) block it with a bot check, because it identifies as Electron rather than Chrome. With **D** on (or `-FixBrowserFingerprint on`), pages in that browser see a regular Chrome of the same version: the user agent, the `sec-ch-ua` brands and client hints, `navigator.userAgentData`, languages that match the `Accept-Language` header, `window.chrome`, permission states, and real screen values. The brands and client hints are set inside Chromium itself, so iframes, workers and request headers all agree. To do that, the fix uses the tab's DevTools connection only while Claude's own browser tools are not using it, and steps aside whenever they are. It applies only to the built-in browser, never to Claude's own pages, and works with or without the other features.
+
+It cannot change what is invisible to page scripts, such as the TLS fingerprint, so some anti-bot systems may still tell. Turn it off with **D** or `-FixBrowserFingerprint off`, then re-apply the patch.
+
+---
+
+## 💬 Optional: Claude's interface in Hebrew
+
+Claude already ships a complete Hebrew translation of its interface, made by Anthropic, and even marks Hebrew as a right-to-left language. It is only left out of the **Language** menu. Option **E** (or `-HebrewUi`) unlocks it. The patch adds no translation of its own: everything you see is Anthropic's text.
+
+```powershell
+.\patch.ps1 -HebrewUi auto   # switch the interface to Hebrew (once)
+.\patch.ps1 -HebrewUi menu   # only add Hebrew to the Language menu; you pick it
+.\patch.ps1 -HebrewUi off
+```
+
+- **What gets translated:** everything Claude shows inside its window, including the sidebar, settings, dialogs and the Code tab. The whole layout turns right-to-left.
+- **What stays English:** the app's own menus (File, Edit, View, ...), the tray menu and a few small native dialogs. Anthropic has no Hebrew translation for those.
+- **Where the choice is kept:** on this computer. Claude's servers do not accept Hebrew as an account language yet, so the website and other devices keep their own language.
+- **Going back to English:** pick English in the profile menu, under **Language**. In `auto` mode the switch to Hebrew happens only once, so your later choice is respected. Turning the option off and re-applying also brings English back.
+- **If Anthropic changes things:** if the Hebrew catalog or the language list changes on their side, the option quietly does nothing and Claude stays in English.
+
+It works with or without the other features. If **C** (window layout left-to-right) is on, the Hebrew interface still works, but you may prefer to turn C off so the window frame follows the Hebrew layout.
 
 ---
 
 ## 🗑️ Uninstall
 
-Run the script and choose **2. Restore Original State**. This restores all original files from backup and removes the self-signed certificate from your Windows certificate store. If you enabled the auto-updater, choose **5. Disable Auto Re-Patch** as well.
+Run the script and choose **2** (remove the patch). This restores all original files from backup and removes the self-signed certificate from your Windows certificate store. If you enabled the auto-updater, choose **4** again to switch it off.
 
 ---
 

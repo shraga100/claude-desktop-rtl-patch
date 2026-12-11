@@ -14,6 +14,10 @@ param(
     [string]$CustomFontScope,
     [Alias('BrowserFP')]
     [string]$FixBrowserFingerprint,
+    [Alias('EnglishLocale')]
+    [string]$ForceEnglishLocale,
+    [Alias('RtlText')]
+    [string]$Rtl,
     [Alias('Hebrew')]
     [string]$HebrewUi
 )
@@ -24,6 +28,8 @@ if (-not $CustomFont -and $env:CLAUDE_RTL_CUSTOM_FONT) { $CustomFont = $env:CLAU
 if (-not $CustomFont -and $env:CLAUDE_RTL_ARABIC_FONT) { $CustomFont = $env:CLAUDE_RTL_ARABIC_FONT }
 if (-not $CustomFontScope -and $env:CLAUDE_RTL_CUSTOM_FONT_SCOPE) { $CustomFontScope = $env:CLAUDE_RTL_CUSTOM_FONT_SCOPE }
 if (-not $FixBrowserFingerprint -and $env:CLAUDE_RTL_BROWSER_FP) { $FixBrowserFingerprint = $env:CLAUDE_RTL_BROWSER_FP }
+if (-not $ForceEnglishLocale -and $env:CLAUDE_RTL_FORCE_EN_LOCALE) { $ForceEnglishLocale = $env:CLAUDE_RTL_FORCE_EN_LOCALE }
+if (-not $Rtl -and $env:CLAUDE_RTL_TEXT) { $Rtl = $env:CLAUDE_RTL_TEXT }
 if (-not $HebrewUi -and $env:CLAUDE_RTL_HEBREW_UI) { $HebrewUi = $env:CLAUDE_RTL_HEBREW_UI }
 
 # Passed as a PARAMETER, not an env var: env vars don't survive the UAC elevation
@@ -42,12 +48,14 @@ if (-not $IsAdmin) {
     # boundary), so stage them in HKCU -- shared with the elevated same-user child,
     # which consumes and deletes them. HKCU is standard-user-writable, so the staged
     # values are treated as UNTRUSTED and sanitized before they touch the payload.
-    if ($CustomFont -or $CustomFontScope -or $FixBrowserFingerprint -or $HebrewUi) {
+    if ($CustomFont -or $CustomFontScope -or $FixBrowserFingerprint -or $ForceEnglishLocale -or $Rtl -or $HebrewUi) {
         try {
             New-Item -Path 'HKCU:\Software\ClaudeRtlPatch' -Force | Out-Null
             if ($CustomFont)      { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'CustomFontPending' -Value $CustomFont }
             if ($CustomFontScope) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'CustomFontScopePending' -Value $CustomFontScope }
             if ($FixBrowserFingerprint) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'BrowserFpPending' -Value $FixBrowserFingerprint }
+            if ($ForceEnglishLocale) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'ForceEnLocalePending' -Value $ForceEnglishLocale }
+            if ($Rtl) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'RtlPending' -Value $Rtl }
             if ($HebrewUi) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'HebrewUiPending' -Value $HebrewUi }
         } catch {
             Write-Host "Could not stage -CustomFont for the elevated run: $($_.Exception.Message)" -ForegroundColor Yellow
@@ -130,6 +138,9 @@ $RTL_INJECTION_CODE = @'
         if (CUSTOM_FONT.indexOf('__') === 0) CUSTOM_FONT = '';
         var CUSTOM_FONT_SCOPE = '__RTL_CUSTOM_FONT_SCOPE__';
         if (CUSTOM_FONT_SCOPE.indexOf('__') === 0) CUSTOM_FONT_SCOPE = 'arabic';
+        // 'off' (patch.ps1 -Rtl off): only the custom font is applied, and text
+        // direction is left to Claude. Anything else, unreplaced included, is on.
+        var RTL_TEXT = '__RTL_TEXT_MODE__' !== 'off';
 
         function isNativeDir(el) {
             return el.hasAttribute('dir') && !el.hasAttribute(MANAGED_FLAG);
@@ -922,7 +933,7 @@ function majorityDir(dirs) {
         }
 
         function init() {
-            injectStyles();
+            if (RTL_TEXT) injectStyles();
             if (CUSTOM_FONT) {
                 injectCustomFont();
                 // The SPA's stylesheets stream in after DOMContentLoaded; re-scan on a
@@ -932,6 +943,7 @@ function majorityDir(dirs) {
                     document.fonts.ready.then(function() { injectCustomFont(); });
                 }
             }
+            if (!RTL_TEXT) return;
             processAll();
 
             // Input box live direction switching
@@ -1105,6 +1117,32 @@ $MAIN_INJECTION_CODE = @'
     } catch (e) { try { console.error('[Claude RTL Main]', e); } catch (_) {} }
 })();
 // --- CLAUDE RTL MAIN PATCH END ---
+'@
+
+# OPTIONAL ENGLISH APP LOCALE
+# Claude 19+ mirrors its window frame (title bar, sidebar, header) on Windows when
+# navigator.language is an RTL language, even though no RTL UI translation exists
+# and the in-app language is English. Pinning the app locale to an English one
+# (it drives navigator.language and Accept-Language) keeps the layout LTR. Only
+# locales Chromium ships a .pak for take effect, so en-IL maps to en-GB (same
+# day/month order and 24h clock). Must run before app ready, like the
+# force-ui-direction switch.
+$FORCE_EN_LOCALE_MAIN_CODE = @'
+// --- CLAUDE FORCE EN LOCALE START ---
+;(function(){
+    try {
+        if (global.__claudeForceEnLocale) return;
+        global.__claudeForceEnLocale = true;
+        var LOCALE = '__FORCE_EN_LOCALE__';
+        if (LOCALE.indexOf('__') === 0) LOCALE = 'en-US';
+        var app = require('electron').app;
+        if (app && app.commandLine && typeof app.commandLine.appendSwitch === 'function' &&
+                !app.commandLine.hasSwitch('lang')) {
+            app.commandLine.appendSwitch('lang', LOCALE);
+        }
+    } catch (e) { try { console.error('[Claude Force EN Locale]', e); } catch (_) {} }
+})();
+// --- CLAUDE FORCE EN LOCALE END ---
 '@
 
 # OPTIONAL HEBREW INTERFACE
@@ -2400,6 +2438,12 @@ function patchArchive(source, dest, rendererPayload, mainPayload) {
             if (!f.key.startsWith(BUILD_DIR) || !f.key.endsWith('.js')) continue;
             if (SKIP.has(leaf(f.key))) { report.skipped.push(f.key); continue; }
             const isMain = f.key === report.mainEntry;
+            // An empty payload means that half is off (e.g. -Rtl off with no font):
+            // leave those files byte-for-byte untouched.
+            if (!(isMain ? mainPayload : rendererPayload)) {
+                if (isMain) report.main = 'none';
+                continue;
+            }
             const text = decodeUtf8(read(f));
             if (text === null) { report.notUtf8.push(f.key); continue; }
             const patched = isMain ? inject(text, mainPayload, MAIN_MARKER) : inject(text, rendererPayload, RENDERER_MARKER);
@@ -2744,7 +2788,6 @@ function Set-CustomFontMenu {
         if ($answer -ieq 'none') {
             Remove-Item -LiteralPath $script:CustomFontFile -Force -ErrorAction SilentlyContinue
             Write-Success "Custom font disabled."
-            Write-Host "Re-apply the patch (menu option 1) for this to take effect." -ForegroundColor Yellow
             return
         }
         if ($answer -notmatch $script:CustomFontNameRe) {
@@ -2794,66 +2837,6 @@ function Set-CustomFontMenu {
         return
     }
 
-    Write-Host "The font takes effect the next time the patch is applied." -ForegroundColor Yellow
-    $apply = Read-Host "Apply the patch now? This closes Claude Desktop (Y/n)"
-    if ($apply -ne 'n' -and $apply -ne 'N') {
-        try { Install-Patch } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
-    }
-}
-
-# OPTIONAL HEBREW INTERFACE
-# -----------------------------------------------------------------------------
-# Unlocks Anthropic's own Hebrew translation of the Claude interface (see
-# $HEBREW_UI_CODE). Off by default. State: 'off', 'menu' (Hebrew is listed in
-# Claude's language menu) or 'auto' (also switches the interface to Hebrew once;
-# picking another language in that menu afterwards is respected).
-$script:HebrewUiFile = Join-Path $global:RtlStateDir 'hebrew-ui.txt'
-
-# Maps a user value to 'off' / 'menu' / 'auto', or $null if unrecognized.
-function ConvertTo-HebrewUiState([string]$val) {
-    if (-not $val) { return $null }
-    switch ($val.Trim().ToLowerInvariant()) {
-        { $_ -in 'auto', 'on', 'true', '1', 'yes', 'he' } { return 'auto' }
-        { $_ -in 'menu', 'list', 'picker' } { return 'menu' }
-        { $_ -in 'off', 'false', '0', 'no', 'none' } { return 'off' }
-    }
-    return $null
-}
-
-function Get-HebrewUiConfig {
-    if (Test-Path $script:HebrewUiFile) {
-        try {
-            $state = ConvertTo-HebrewUiState ([System.IO.File]::ReadAllText($script:HebrewUiFile))
-            if ($state) { return $state }
-        } catch { }
-    }
-    return 'off'
-}
-
-function Save-HebrewUiConfig([string]$state) {
-    if (-not (Test-Path $global:RtlStateDir)) { New-Item -ItemType Directory -Path $global:RtlStateDir -Force | Out-Null }
-    [System.IO.File]::WriteAllText($script:HebrewUiFile, $state, [System.Text.UTF8Encoding]::new($false))
-}
-
-function Resolve-HebrewUi {
-    $val = $script:HebrewUi
-    if (-not $val) {
-        try {
-            $val = (Get-ItemProperty -Path $script:CustomFontStageKey -Name 'HebrewUiPending' -ErrorAction Stop).HebrewUiPending
-        } catch { $val = $null }
-    }
-    Remove-ItemProperty -Path $script:CustomFontStageKey -Name 'HebrewUiPending' -ErrorAction SilentlyContinue
-
-    if ($val) {
-        $state = ConvertTo-HebrewUiState $val
-        if ($state) {
-            Save-HebrewUiConfig $state
-            Write-Log "Hebrew interface set to '$state' and persisted for future re-patches."
-            return $state
-        }
-        Write-Warn "Ignoring -HebrewUi '$val': must be auto, menu or off."
-    }
-    return Get-HebrewUiConfig
 }
 
 # OPTIONAL BROWSER FINGERPRINT FIX
@@ -2941,49 +2924,236 @@ function Remove-BrowserFpPreload {
     }
 }
 
-function Set-BrowserFpMenu {
-    Write-Host "`n--- Browser Fingerprint Fix (optional) ---" -ForegroundColor Cyan
-    $current = Get-BrowserFpConfig
-    if ($current -eq 'on') {
-        Write-Host "Current: ON  (preview browser mimics real Chrome)" -ForegroundColor Green
-    } else {
-        Write-Host "Current: OFF  (default Electron fingerprint)" -ForegroundColor DarkGray
+# RTL TEXT FIX (on by default)
+# -----------------------------------------------------------------------------
+# The core feature: Hebrew/Arabic text direction in chats. 'off' leaves text
+# direction to Claude, so the other options (font, layout, fingerprint) can be
+# applied on their own.
+$script:RtlFile = Join-Path $global:RtlStateDir 'rtl.txt'
+
+function ConvertTo-OnOff([string]$val) {
+    if (-not $val) { return $null }
+    switch ($val.Trim().ToLowerInvariant()) {
+        { $_ -in 'on', 'true', '1', 'yes' } { return 'on' }
+        { $_ -in 'off', 'false', '0', 'no', 'none' } { return 'off' }
     }
-    Write-Host ""
-    Write-Host "When enabled, the built-in browser's fingerprint is modified to match"
-    Write-Host "a real Chrome browser. This helps pass anti-bot challenges like Cloudflare"
-    Write-Host "Turnstile on sites opened in the preview browser."
-    Write-Host ""
-    Write-Host "Fixes: User-Agent, sec-ch-ua headers, window.chrome, userAgentData,"
-    Write-Host "screen dimensions, devicePixelRatio, permissions, Notification.permission,"
-    Write-Host "document.hasFocus, and navigator.languages."
-    Write-Host ""
-    Write-Host "NOTE: TLS fingerprinting (JA3/JA4) and canvas fingerprinting cannot be"
-    Write-Host "patched from JS. Some anti-bot systems may still detect Electron."
-    Write-Host ""
-    if ($current -eq 'on') {
-        $toggle = Read-Host "Disable the browser fingerprint fix? (y/N)"
-        if ($toggle -eq 'y' -or $toggle -eq 'Y') {
-            Save-BrowserFpConfig 'off'
-            Write-Success 'Browser fingerprint fix disabled.'
-        } else {
-            Write-Host 'No change.' -ForegroundColor DarkGray
-            return
+    return $null
+}
+
+function Get-RtlConfig {
+    if (Test-Path $script:RtlFile) {
+        try {
+            $state = ConvertTo-OnOff ([System.IO.File]::ReadAllText($script:RtlFile))
+            if ($state) { return $state }
+        } catch { }
+    }
+    return 'on'
+}
+
+function Save-RtlConfig([string]$state) {
+    if (-not (Test-Path $global:RtlStateDir)) { New-Item -ItemType Directory -Path $global:RtlStateDir -Force | Out-Null }
+    [System.IO.File]::WriteAllText($script:RtlFile, $state, [System.Text.UTF8Encoding]::new($false))
+}
+
+function Resolve-Rtl {
+    $val = $script:Rtl
+    if (-not $val) {
+        try {
+            $val = (Get-ItemProperty -Path $script:CustomFontStageKey -Name 'RtlPending' -ErrorAction Stop).RtlPending
+        } catch { $val = $null }
+    }
+    Remove-ItemProperty -Path $script:CustomFontStageKey -Name 'RtlPending' -ErrorAction SilentlyContinue
+
+    if ($val) {
+        $state = ConvertTo-OnOff $val
+        if ($state) {
+            Save-RtlConfig $state
+            Write-Log "RTL text fix set to '$state' and persisted for future re-patches."
+            return $state
         }
-    } else {
-        $toggle = Read-Host "Enable the browser fingerprint fix? (Y/n)"
-        if ($toggle -eq 'n' -or $toggle -eq 'N') {
-            Write-Host 'No change.' -ForegroundColor DarkGray
-            return
+        Write-Warn "Ignoring -Rtl '$val': must be 'on' or 'off'."
+    }
+    return Get-RtlConfig
+}
+
+# OPTIONAL ENGLISH APP LOCALE
+# -----------------------------------------------------------------------------
+# Keeps Claude's window layout LTR on Windows set to an RTL language (see
+# $FORCE_EN_LOCALE_MAIN_CODE). Off by default. State: 'off', 'en-GB' or 'en-US'.
+$script:ForceEnLocaleFile = Join-Path $global:RtlStateDir 'force-en-locale.txt'
+
+# Maps a user value to 'off' / 'en-GB' / 'en-US', or $null if unrecognized.
+# 'on' means en-GB: of the English locales Chromium ships, it is the closest to
+# en-IL (day/month order, 24h clock).
+function ConvertTo-ForceEnLocaleState([string]$val) {
+    if (-not $val) { return $null }
+    switch ($val.Trim().ToLowerInvariant()) {
+        { $_ -in 'on', 'true', '1', 'yes', 'en-gb', 'en_gb', 'en-il', 'en_il' } { return 'en-GB' }
+        { $_ -in 'en-us', 'en_us' } { return 'en-US' }
+        { $_ -in 'off', 'false', '0', 'no', 'none' } { return 'off' }
+    }
+    return $null
+}
+
+function Get-ForceEnLocaleConfig {
+    if (Test-Path $script:ForceEnLocaleFile) {
+        try {
+            $state = ConvertTo-ForceEnLocaleState ([System.IO.File]::ReadAllText($script:ForceEnLocaleFile))
+            if ($state) { return $state }
+        } catch { }
+    }
+    return 'off'
+}
+
+function Save-ForceEnLocaleConfig([string]$state) {
+    if (-not (Test-Path $global:RtlStateDir)) { New-Item -ItemType Directory -Path $global:RtlStateDir -Force | Out-Null }
+    [System.IO.File]::WriteAllText($script:ForceEnLocaleFile, $state, [System.Text.UTF8Encoding]::new($false))
+}
+
+function Resolve-ForceEnLocale {
+    $val = $script:ForceEnglishLocale
+    if (-not $val) {
+        try {
+            $val = (Get-ItemProperty -Path $script:CustomFontStageKey -Name 'ForceEnLocalePending' -ErrorAction Stop).ForceEnLocalePending
+        } catch { $val = $null }
+    }
+    Remove-ItemProperty -Path $script:CustomFontStageKey -Name 'ForceEnLocalePending' -ErrorAction SilentlyContinue
+
+    if ($val) {
+        $state = ConvertTo-ForceEnLocaleState $val
+        if ($state) {
+            Save-ForceEnLocaleConfig $state
+            if ($state -eq 'off') { Write-Log 'English app locale disabled; persisted config cleared.' }
+            else { Write-Log "English app locale set to $state and persisted for future re-patches." }
+            return $state
         }
-        Save-BrowserFpConfig 'on'
-        Write-Success 'Browser fingerprint fix enabled.'
+        Write-Warn "Ignoring -ForceEnglishLocale '$val': must be on, off, en-GB or en-US."
     }
 
-    Write-Host "The fix takes effect the next time the patch is applied." -ForegroundColor Yellow
-    $apply = Read-Host "Apply the patch now? This closes Claude Desktop (Y/n)"
-    if ($apply -ne 'n' -and $apply -ne 'N') {
-        try { Install-Patch } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
+    return Get-ForceEnLocaleConfig
+}
+
+function Set-ForceEnLocaleMenu {
+    Write-Host "`n--- English App Locale (optional) ---" -ForegroundColor Cyan
+    $current = Get-ForceEnLocaleConfig
+    if ($current -eq 'off') {
+        Write-Host "Current: OFF  (app locale follows Windows)" -ForegroundColor DarkGray
+    } else {
+        Write-Host "Current: ON  (app locale pinned to $current)" -ForegroundColor Green
+    }
+    Write-Host ""
+    Write-Host "Claude 19 and later mirrors its window layout (title bar, sidebar,"
+    Write-Host "header) when Windows is set to an RTL language such as Hebrew, even"
+    Write-Host "with Claude's interface language set to English. Pinning Claude's app"
+    Write-Host "locale to English keeps the layout left-to-right."
+    Write-Host ""
+    Write-Host "Side effects: sites (including the built-in browser) are sent that"
+    Write-Host "locale as Accept-Language, and dates/numbers in the app use its formats."
+    Write-Host "Hebrew/Arabic text direction inside chats is not affected."
+    Write-Host ""
+    Write-Host "  1. en-GB  -- 11/12/2026, 15:05 (closest to Israeli English, en-IL)"
+    Write-Host "  2. en-US  -- 12/11/26, 3:05 PM"
+    Write-Host "  3. Off    -- follow Windows (layout may be mirrored)"
+    Write-Host "  Enter     -- no change"
+    $pick = Read-Host "Choose 1-3"
+    $state = switch ($pick) { '1' { 'en-GB' } '2' { 'en-US' } '3' { 'off' } default { $null } }
+    if (-not $state -or $state -eq $current) {
+        Write-Host 'No change.' -ForegroundColor DarkGray
+        return
+    }
+    Save-ForceEnLocaleConfig $state
+    if ($state -eq 'off') { Write-Success 'English app locale disabled.' }
+    else { Write-Success "English app locale set to $state." }
+
+}
+
+# OPTIONAL HEBREW INTERFACE
+# -----------------------------------------------------------------------------
+# Unlocks Anthropic's own Hebrew translation of the Claude interface (see
+# $HEBREW_UI_CODE). Off by default. State: 'off', 'menu' (Hebrew is listed in
+# Claude's language menu) or 'auto' (also switches the interface to Hebrew once;
+# picking another language in that menu afterwards is respected).
+$script:HebrewUiFile = Join-Path $global:RtlStateDir 'hebrew-ui.txt'
+
+# Maps a user value to 'off' / 'menu' / 'auto', or $null if unrecognized.
+function ConvertTo-HebrewUiState([string]$val) {
+    if (-not $val) { return $null }
+    switch ($val.Trim().ToLowerInvariant()) {
+        { $_ -in 'auto', 'on', 'true', '1', 'yes', 'he' } { return 'auto' }
+        { $_ -in 'menu', 'list', 'picker' } { return 'menu' }
+        { $_ -in 'off', 'false', '0', 'no', 'none' } { return 'off' }
+    }
+    return $null
+}
+
+function Get-HebrewUiConfig {
+    if (Test-Path $script:HebrewUiFile) {
+        try {
+            $state = ConvertTo-HebrewUiState ([System.IO.File]::ReadAllText($script:HebrewUiFile))
+            if ($state) { return $state }
+        } catch { }
+    }
+    return 'off'
+}
+
+function Save-HebrewUiConfig([string]$state) {
+    if (-not (Test-Path $global:RtlStateDir)) { New-Item -ItemType Directory -Path $global:RtlStateDir -Force | Out-Null }
+    [System.IO.File]::WriteAllText($script:HebrewUiFile, $state, [System.Text.UTF8Encoding]::new($false))
+}
+
+function Resolve-HebrewUi {
+    $val = $script:HebrewUi
+    if (-not $val) {
+        try {
+            $val = (Get-ItemProperty -Path $script:CustomFontStageKey -Name 'HebrewUiPending' -ErrorAction Stop).HebrewUiPending
+        } catch { $val = $null }
+    }
+    Remove-ItemProperty -Path $script:CustomFontStageKey -Name 'HebrewUiPending' -ErrorAction SilentlyContinue
+
+    if ($val) {
+        $state = ConvertTo-HebrewUiState $val
+        if ($state) {
+            Save-HebrewUiConfig $state
+            Write-Log "Hebrew interface set to '$state' and persisted for future re-patches."
+            return $state
+        }
+        Write-Warn "Ignoring -HebrewUi '$val': must be auto, menu or off."
+    }
+    return Get-HebrewUiConfig
+}
+
+function Set-HebrewUiMenu {
+    Write-Host "`n--- Hebrew Interface (optional) ---" -ForegroundColor Cyan
+    $current = Get-HebrewUiConfig
+    $label = @{ off = 'OFF'; menu = 'ON (Hebrew in the language menu)'; auto = 'ON (switch to Hebrew)' }
+    Write-Host "Current: $($label[$current])" -ForegroundColor $(if ($current -eq 'off') { 'DarkGray' } else { 'Green' })
+    Write-Host ""
+    Write-Host "Claude already has a full Hebrew translation of its interface, made by"
+    Write-Host "Anthropic, but hides it from the language menu. This option unlocks it:"
+    Write-Host "menus, settings, buttons and the Code tab in Hebrew, laid out right-to-left."
+    Write-Host ""
+    Write-Host "Good to know:"
+    Write-Host "  - The choice is kept on this computer. Claude's servers do not accept"
+    Write-Host "    Hebrew as an account language, so other devices stay as they are."
+    Write-Host "  - To go back to English, pick English in Claude's language menu"
+    Write-Host "    (profile menu -> Language), or turn this option off and re-apply."
+    Write-Host "  - The app's own menus (File, Edit, View...) and tray menu stay English."
+    Write-Host ""
+    Write-Host "  1. Switch to Hebrew  -- turns the interface Hebrew right away (once)"
+    Write-Host "  2. Menu only         -- adds Hebrew to the language menu; you pick it"
+    Write-Host "  3. Off"
+    Write-Host "  Enter                -- no change"
+    $pick = Read-Host "Choose 1-3"
+    $state = switch ($pick) { '1' { 'auto' } '2' { 'menu' } '3' { 'off' } default { $null } }
+    if (-not $state -or $state -eq $current) {
+        Write-Host 'No change.' -ForegroundColor DarkGray
+        return
+    }
+    Save-HebrewUiConfig $state
+    Write-Success "Hebrew interface set to: $($label[$state])."
+    if ($state -ne 'off' -and (Get-ForceEnLocaleConfig) -ne 'off') {
+        Write-Warn "Option C (window layout left-to-right) is on. The Hebrew interface still works,"
+        Write-Warn "but you may want C off so the window frame follows the Hebrew layout."
     }
 }
 
@@ -4766,6 +4936,18 @@ function Install-PatchCore {
             "takeown/icacls on it, then re-run. Nothing was changed.")
     }
 
+    # The options (each persisted, each consuming its HKCU stage), resolved before
+    # Claude is stopped so "nothing to apply" closes nothing.
+    $RtlState       = Resolve-Rtl
+    $FontCfg        = Resolve-CustomFont
+    $BrowserFpState = Resolve-BrowserFp
+    $EnLocale       = Resolve-ForceEnLocale
+    $HebrewUiState  = Resolve-HebrewUi
+    if ($RtlState -ne 'on' -and -not $FontCfg.Name -and $BrowserFpState -ne 'on' -and $EnLocale -eq 'off' -and $HebrewUiState -eq 'off') {
+        throw ("Nothing to apply: every option is off (RTL text, custom font, window layout, browser " +
+            "fingerprint, Hebrew interface). To return Claude to its original state, choose 'Remove the patch'. Nothing was changed.")
+    }
+
     Stop-ClaudeServices
 
     # A pending update registers only now that Claude is closed: patch that version.
@@ -4836,30 +5018,46 @@ function Install-PatchCore {
         $OldHash = Compute-AsarHash $AsarPath
         Write-Log "Original Hash: $OldHash"
 
-        # Optional custom font (issue #39): splice the sanitized name (or '' when
-        # off) and scope over the payload's placeholders. Runtime substitution on
-        # the in-memory copy -- the signed patch.ps1 on disk is untouched.
-        $FontCfg = Resolve-CustomFont
+        # Renderer payload: the RTL text fix and/or the custom font (issue #39). With
+        # -Rtl off the payload applies only the font; with neither, renderer files
+        # are left untouched. The sanitized font name (or '' when off), its scope
+        # and the RTL mode are spliced over the payload's placeholders -- runtime
+        # substitution on the in-memory copy; the signed patch.ps1 is untouched.
+        if ($RtlState -eq 'on') { Write-Success 'RTL text fix enabled (Hebrew/Arabic text direction in chats)' }
+        else { Write-Success 'RTL text fix off (-Rtl off): text direction is left to Claude' }
         if ($FontCfg.Name) {
             Write-Success "Custom font enabled: '$($FontCfg.Name)' for $($script:CustomFontScopeDesc[$FontCfg.Scope]) (must be installed on this machine; disable with -CustomFont none)"
         }
-        $RendererInjection = $RTL_INJECTION_CODE.Replace('__RTL_CUSTOM_FONT__', $FontCfg.Name).Replace('__RTL_CUSTOM_FONT_SCOPE__', $FontCfg.Scope)
+        $RendererInjection = ''
+        if ($RtlState -eq 'on' -or $FontCfg.Name) {
+            $RendererInjection = $RTL_INJECTION_CODE.Replace('__RTL_CUSTOM_FONT__', $FontCfg.Name).Replace('__RTL_CUSTOM_FONT_SCOPE__', $FontCfg.Scope).Replace("'__RTL_TEXT_MODE__'", "'$RtlState'")
+        }
 
         # Optional Hebrew interface: unlocks Anthropic's own Hebrew UI catalog in the
         # language menu ('menu'), and in 'auto' also switches to it once.
-        $HebrewUiState = Resolve-HebrewUi
         if ($HebrewUiState -ne 'off') {
             $hebrewDesc = if ($HebrewUiState -eq 'auto') { 'switches the interface to Hebrew' } else { 'Hebrew listed in the language menu' }
             Write-Success "Hebrew interface enabled: $hebrewDesc (disable with -HebrewUi off)"
-            $RendererInjection = $RendererInjection + "`n" + $HEBREW_UI_CODE.Replace("'__HEBREW_UI_MODE__'", "'$HebrewUiState'")
+            $RendererInjection = ($RendererInjection + "`n" + $HEBREW_UI_CODE.Replace("'__HEBREW_UI_MODE__'", "'$HebrewUiState'")).Trim()
         }
+        # asar-patch.cjs recognizes an already-patched renderer file by this marker,
+        # which only $RTL_INJECTION_CODE carries. The marker text is split here so
+        # tools/build-payload.ps1 (which splices between the full markers) skips it.
+        if ($RendererInjection -and $RendererInjection -notmatch 'CLAUDE RTL PATCH START') {
+            $rtlMark = '// --- CLAUDE RTL ' + 'PATCH'
+            $RendererInjection = "$rtlMark START ---`n" + $RendererInjection + "`n$rtlMark END ---"
+        }
+
+        # Main-process payload. force-ui-direction=ltr keeps native windows LTR on
+        # RTL-language Windows: it belongs with the RTL text fix and with the
+        # English-locale layout option, and is left out when neither is on.
+        $MainInjection = ''
+        if ($RtlState -eq 'on' -or $EnLocale -ne 'off') { $MainInjection = $MAIN_INJECTION_CODE }
 
         # Optional browser fingerprint fix: append the FP main payload to the main
         # payload, and write its preview-session preload to the admin-only state
         # dir. The preload's hash is spliced into the main payload, which refuses
         # to load a preload that doesn't match. Off: the preload is removed.
-        $BrowserFpState = Resolve-BrowserFp
-        $MainInjection = $MAIN_INJECTION_CODE
         if ($BrowserFpState -eq 'on') {
             Write-Success 'Browser fingerprint fix enabled (preview browser mimics real Chrome; disable with -FixBrowserFingerprint off)'
             $FpMain = $BROWSER_FP_MAIN_CODE
@@ -4868,6 +5066,19 @@ function Install-PatchCore {
             $MainInjection = $MainInjection + "`n" + $FpMain
         } else {
             Remove-BrowserFpPreload
+        }
+
+        # Optional English app locale: keeps the window layout LTR on RTL-language
+        # Windows (Claude 19+ mirrors its frame by navigator.language).
+        if ($EnLocale -ne 'off') {
+            Write-Success "English app locale set to $EnLocale (layout stays LTR on RTL-language Windows; disable with -ForceEnglishLocale off)"
+            $MainInjection = $MainInjection + "`n" + $FORCE_EN_LOCALE_MAIN_CODE.Replace("'__FORCE_EN_LOCALE__'", "'$EnLocale'")
+        }
+        # asar-patch.cjs recognizes an already-patched main entry by this marker,
+        # which only $MAIN_INJECTION_CODE carries.
+        $MainInjection = $MainInjection.Trim()
+        if ($MainInjection -and $MainInjection -notmatch 'CLAUDE RTL MAIN PATCH START') {
+            $MainInjection = "// --- CLAUDE RTL MAIN PATCH START ---`n" + $MainInjection + "`n// --- CLAUDE RTL MAIN PATCH END ---"
         }
 
         # Direct edit, no extraction: the helper streams every untouched entry across,
@@ -4899,17 +5110,21 @@ function Install-PatchCore {
 
         Write-Log "Main-process entry: $($Report.mainEntry)"
         foreach ($f in @($Report.skipped))        { Write-Log "Skipped non-renderer file (no DOM): $f" }
-        foreach ($f in @($Report.injected))       { Write-Log "Injected RTL into: $f" }
+        $RendererWhat = if ($RtlState -eq 'on') { 'RTL JS logic' } else { 'custom font code' }
+        foreach ($f in @($Report.injected))       { Write-Log "Injected $RendererWhat into: $f" }
         foreach ($f in @($Report.notUtf8))        { Write-Warn "Left unchanged (not valid UTF-8): $f" }
         foreach ($f in @($Report.unpacked))       { Write-Warn "Left unchanged (stored outside app.asar): $f" }
         if ($Report.main -eq 'injected') {
-            Write-Log "Injected MAIN switch (force-ui-direction=ltr) into: $($Report.mainEntry)"
-            Write-Success "Injected main-process UI-direction switch into 1 file(s)."
+            Write-Log "Injected main-process code into: $($Report.mainEntry)"
+            Write-Success "Injected main-process code into 1 file(s)."
+        } elseif ($Report.main -eq 'none') {
+            Write-Log "No main-process code needed for the chosen options."
         } else {
             Write-Warn "Main-process entry '$($Report.mainEntry)' not found or already patched."
         }
         $InjectedCount = @($Report.injected).Count
-        if ($InjectedCount -gt 0) { Write-Success "Injected RTL JS logic into $InjectedCount file(s)." }
+        if (-not $RendererInjection) { Write-Log "No renderer code needed for the chosen options (RTL text off, no custom font)." }
+        elseif ($InjectedCount -gt 0) { Write-Success "Injected $RendererWhat into $InjectedCount file(s)." }
         else { Write-Warn "Renderer JS files already patched or not found." }
         # The fingerprint fix relies on how this Claude version builds its built-in
         # browser; it fails safe (does less) when that changes, so say so here.
@@ -5418,89 +5633,123 @@ function Restore-Patch {
 # -----------------------------------------------------------------------------
 # MAIN MENU LOOP
 # -----------------------------------------------------------------------------
+# INTERACTIVE MENU
+# Letters change a setting (saved at once, used every time the patch is applied,
+# auto re-patches included); digits run an action now.
+function Get-MenuPatchStatus {
+    $dir = $null
+    try { $dir = Find-ClaudeDir } catch { }
+    if (-not $dir) { return @{ Text = 'Claude Desktop was not found on this computer.'; Color = 'Yellow' } }
+    $ver = Get-ClaudeVersionFromPath $dir
+    $asar = Join-Path $dir 'app\resources\app.asar'
+    $patched = $false
+    try {
+        # A re-apply always starts from the backup, so a patched app.asar differs from it.
+        if ((Test-Path -LiteralPath "$asar.bak") -and (Test-Path -LiteralPath $asar)) {
+            $patched = (Get-Item -LiteralPath $asar).Length -ne (Get-Item -LiteralPath "$asar.bak").Length
+        }
+    } catch { }
+    if ($patched) { return @{ Text = "Claude $ver -- the patch is applied."; Color = 'Green' } }
+    return @{ Text = "Claude $ver -- not patched."; Color = 'Yellow' }
+}
+
+function Get-MenuSettingsKey {
+    $f = Get-CustomFontConfig
+    return "$(Get-RtlConfig)|$($f.Name)|$($f.Scope)|$(Get-ForceEnLocaleConfig)|$(Get-BrowserFpConfig)|$(Get-HebrewUiConfig)"
+}
+
+function Write-MenuSetting([string]$Key, [string]$Name, [string]$Value, [bool]$On, [string]$Hint) {
+    $dots = '.' * [Math]::Max(3, 40 - $Name.Length)
+    Write-Host "    $Key  " -NoNewline -ForegroundColor Cyan
+    Write-Host "$Name $dots " -NoNewline
+    Write-Host $Value -ForegroundColor $(if ($On) { 'Green' } else { 'DarkGray' })
+    Write-Host "       $Hint" -ForegroundColor DarkGray
+}
+
+function Wait-MenuEnter {
+    Write-Host "`nPress Enter to return to the menu..." -ForegroundColor DarkGray
+    $null = Read-Host
+}
+
 function Show-Menu {
-    Clear-Host
-    # Box-drawing chars are built from code points: patch.ps1 must stay pure ASCII,
-    # since PS 5.1 reads a BOM-less script in the system code page.
-    $bar = [string][char]0x2550 * 50
-    $v   = [string][char]0x2551
-    Write-Host "$([char]0x2554)$bar$([char]0x2557)" -ForegroundColor Cyan
-    Write-Host "$v    Claude Desktop Smart RTL & Service Patcher    $v" -ForegroundColor Cyan
-    Write-Host "$([char]0x255A)$bar$([char]0x255D)" -ForegroundColor Cyan
-    # Color language: green = the main action, yellow = undo, white = everything
-    # else, dark gray = exit. Section headers group the options by purpose.
-    Write-Host ""
-    Write-Host "  The patch" -ForegroundColor DarkCyan
-    Write-Host "    1. Install / Re-Apply Smart RTL Patch (Full Hebrew Support)" -ForegroundColor Green
-    Write-Host "    2. Restore Original State (Remove Patch)" -ForegroundColor Yellow
-    Write-Host ""
-    Write-Host "  Keep it applied after Claude updates" -ForegroundColor DarkCyan
-    Write-Host "    3. Create 'Quick Update' Desktop Shortcut" -ForegroundColor White
-    Write-Host "    4. Enable Auto Re-Patch (Background Watcher)" -ForegroundColor White
-    Write-Host "    5. Disable Auto Re-Patch" -ForegroundColor White
-    Write-Host ""
-    Write-Host "  Extras" -ForegroundColor DarkCyan
-    Write-Host "    6. Set a Custom Text Font (All / Hebrew / Arabic-Persian)" -ForegroundColor White
-    $fpState = Get-BrowserFpConfig
-    $fpLabel = if ($fpState -eq 'on') { 'ON' } else { 'OFF' }
-    Write-Host "    7. Browser Fingerprint Fix [$fpLabel]" -ForegroundColor White
-    Write-Host "    8. Exit" -ForegroundColor DarkGray
+    $baseline = Get-MenuSettingsKey
+    while ($true) {
+        $status = Get-MenuPatchStatus
+        $rtl  = Get-RtlConfig
+        $font = Get-CustomFontConfig
+        $en   = Get-ForceEnLocaleConfig
+        $fp   = Get-BrowserFpConfig
+        $heUi = Get-HebrewUiConfig
+        $auto = [bool](Get-ScheduledTask -TaskName $global:RtlTaskName -ErrorAction SilentlyContinue)
+        $changed = (Get-MenuSettingsKey) -ne $baseline
 
-    $choice = Read-Host "`nEnter your choice (1-8)"
+        Clear-Host
+        # Box-drawing chars are built from code points: patch.ps1 must stay pure ASCII,
+        # since PS 5.1 reads a BOM-less script in the system code page.
+        $bar = [string][char]0x2550 * 50
+        $v   = [string][char]0x2551
+        Write-Host "$([char]0x2554)$bar$([char]0x2557)" -ForegroundColor Cyan
+        Write-Host "$v   Claude Desktop Patcher: Hebrew/Arabic and more $v" -ForegroundColor Cyan
+        Write-Host "$([char]0x255A)$bar$([char]0x255D)" -ForegroundColor Cyan
+        Write-Host ""
+        Write-Host "  $($status.Text)" -ForegroundColor $status.Color
+        Write-Host ""
+        Write-Host "  WHAT THE PATCH DOES  (type a letter to switch it; saved for next time)" -ForegroundColor DarkCyan
+        Write-MenuSetting 'A' 'Hebrew/Arabic text direction' $rtl.ToUpperInvariant() ($rtl -eq 'on') `
+            'Right-aligns Hebrew/Arabic text in chats; code and English stay left-to-right.'
+        $fontVal = if ($font.Name) { "$($font.Name), $($script:CustomFontScopeDesc[$font.Scope])" } else { 'OFF' }
+        Write-MenuSetting 'B' 'Custom text font' $fontVal ([bool]$font.Name) `
+            'Shows text in a font you installed, e.g. Heebo for Hebrew. Works without A.'
+        $enVal = if ($en -eq 'off') { 'OFF' } else { "ON ($en)" }
+        Write-MenuSetting 'C' 'Window layout left-to-right' $enVal ($en -ne 'off') `
+            'On Hebrew/Arabic Windows, Claude 19+ flips its sidebar and title bar. Turn on to stop it.'
+        Write-MenuSetting 'D' 'Built-in browser fingerprint fix' $fp.ToUpperInvariant() ($fp -eq 'on') `
+            "Helps sites in Claude's built-in browser pass bot checks such as Cloudflare."
+        $heVal = switch ($heUi) { 'auto' { 'ON (switch to Hebrew)' } 'menu' { 'ON (in language menu)' } default { 'OFF' } }
+        Write-MenuSetting 'E' 'Hebrew interface (official)' $heVal ($heUi -ne 'off') `
+            "Unlocks Anthropic's own Hebrew translation of Claude's menus and settings."
+        Write-Host ""
+        Write-Host "  ACTIONS" -ForegroundColor DarkCyan
+        Write-Host "    1  Apply the patch with these settings  (closes and reopens Claude)" -ForegroundColor Green
+        Write-Host "    2  Remove the patch and restore the original Claude" -ForegroundColor Yellow
+        Write-Host "    3  Create a desktop shortcut that re-applies the patch"
+        Write-Host "    4  Re-apply automatically after Claude updates ...... " -NoNewline
+        Write-Host $(if ($auto) { 'ON' } else { 'OFF' }) -ForegroundColor $(if ($auto) { 'Green' } else { 'DarkGray' })
+        Write-Host "    0  Exit" -ForegroundColor DarkGray
+        Write-Host ""
+        if ($changed) { Write-Host "  Settings changed -- choose 1 to apply them." -ForegroundColor Yellow }
+        else          { Write-Host "  Not sure? Keep the settings as they are and choose 1." -ForegroundColor DarkGray }
 
-    if ($choice -eq '1' -or $choice -eq '2') {
-        Write-Host "`nWARNING: This will automatically close Claude Desktop and its background services." -ForegroundColor Yellow
-        $confirm = Read-Host "Do you want to continue? (Y/n)"
-        if ($confirm -eq 'n' -or $confirm -eq 'N') {
-            Write-Host "Operation cancelled."
-            Start-Sleep -Seconds 2
-            Show-Menu
-            return
+        $choice = (Read-Host "`n  Your choice").Trim().ToUpperInvariant()
+        switch ($choice) {
+            'A' { Save-RtlConfig $(if ($rtl -eq 'on') { 'off' } else { 'on' }) }
+            'B' { try { Set-CustomFontMenu } catch { Write-Host $_.Exception.Message -ForegroundColor Red; Wait-MenuEnter } }
+            'C' { try { Set-ForceEnLocaleMenu } catch { Write-Host $_.Exception.Message -ForegroundColor Red; Wait-MenuEnter } }
+            'D' { Save-BrowserFpConfig $(if ($fp -eq 'on') { 'off' } else { 'on' }) }
+            'E' { try { Set-HebrewUiMenu } catch { Write-Host $_.Exception.Message -ForegroundColor Red; Wait-MenuEnter } }
+            { $_ -in '1', '2' } {
+                Write-Host "`nThis closes Claude Desktop and its background service." -ForegroundColor Yellow
+                $confirm = Read-Host "Continue? (Y/n)"
+                if ($confirm -eq 'n' -or $confirm -eq 'N') { break }
+                try {
+                    if ($choice -eq '1') { Install-Patch } else { Restore-Patch }
+                } catch {
+                    Write-Host "`n[!] Final Script Status:" -ForegroundColor DarkGray
+                    Write-Host $_.Exception.Message -ForegroundColor Red
+                }
+                Write-Host "`nPress Enter to exit..."
+                $null = Read-Host
+                return
+            }
+            '3' { Create-UpdateShortcut; Wait-MenuEnter }
+            '4' {
+                try { if ($auto) { Uninstall-AutoUpdateTask } else { Install-AutoUpdateTask } }
+                catch { Write-Host $_.Exception.Message -ForegroundColor Red }
+                Wait-MenuEnter
+            }
+            { $_ -in '0', 'Q', 'X' } { return }
         }
-
-        try {
-            if ($choice -eq '1') { Install-Patch }
-            else { Restore-Patch }
-        } catch {
-            Write-Host "`n[!] Final Script Status:" -ForegroundColor DarkGray
-            Write-Host $_.Exception.Message -ForegroundColor Red
-        }
-
-        Write-Host "`nPress Enter to exit..."
-        $null = Read-Host
     }
-    elseif ($choice -eq '3') {
-        Create-UpdateShortcut
-        Write-Host "`nPress Enter to return to menu..."
-        $null = Read-Host
-        Show-Menu
-    }
-    elseif ($choice -eq '4') {
-        try { Install-AutoUpdateTask } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
-        Write-Host "`nPress Enter to return to menu..."
-        $null = Read-Host
-        Show-Menu
-    }
-    elseif ($choice -eq '5') {
-        try { Uninstall-AutoUpdateTask } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
-        Write-Host "`nPress Enter to return to menu..."
-        $null = Read-Host
-        Show-Menu
-    }
-    elseif ($choice -eq '6') {
-        try { Set-CustomFontMenu } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
-        Write-Host "`nPress Enter to return to menu..."
-        $null = Read-Host
-        Show-Menu
-    }
-    elseif ($choice -eq '7') {
-        try { Set-BrowserFpMenu } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
-        Write-Host "`nPress Enter to return to menu..."
-        $null = Read-Host
-        Show-Menu
-    }
-    elseif ($choice -eq '8') { Exit }
-    else { Show-Menu }
 }
 
 # QuickEdit: in the classic console, one click in the window starts a selection
@@ -5561,5 +5810,12 @@ if ($Auto) {
     $null = Read-Host
     Exit $exitCode
 } else {
+    # Persist toggles passed on the command line (or staged across elevation) now,
+    # so the menu labels show them; Install-Patch re-resolves to the same saved value.
+    $null = Resolve-Rtl
+    $null = Resolve-CustomFont
+    $null = Resolve-BrowserFp
+    $null = Resolve-ForceEnLocale
+    $null = Resolve-HebrewUi
     Show-Menu
 }

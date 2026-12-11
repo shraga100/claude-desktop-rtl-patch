@@ -51,6 +51,43 @@ test('assembled payload parses with the placeholders spliced', () => {
     }
 });
 
+// Runs the assembled payload against a minimal fake DOM and records what it set up.
+function runPayload(mode, font) {
+    let code = assemble().replace(NAME_PLACEHOLDER, font).replace(SCOPE_PLACEHOLDER, 'hebrew');
+    if (mode !== null) code = code.replace("'__RTL_TEXT_MODE__'", `'${mode}'`);
+    const seen = { styles: [], listeners: [], observers: 0 };
+    const el = () => ({ style: {}, appendChild() {}, setAttribute() {}, getAttribute() { return null; },
+        querySelectorAll() { return []; }, closest() { return null; }, textContent: '' });
+    const document = {
+        readyState: 'complete', fonts: null, styleSheets: [],
+        head: { appendChild(s) { seen.styles.push(s.id || 'unnamed'); }, querySelectorAll() { return []; } },
+        body: Object.assign(el(), { appendChild(s) { seen.styles.push(s.id || 'unnamed'); } }),
+        createElement: () => el(),
+        getElementById: () => null,
+        querySelectorAll: () => [],
+        addEventListener(type) { seen.listeners.push(type); }
+    };
+    const ctx = { document, console: { error() {}, warn() {}, log() {} }, setTimeout() { return 1; }, clearTimeout() {},
+        MutationObserver: function () { seen.observers++; this.observe = () => {}; },
+        Set, Map, Date, Math, getComputedStyle: () => ({}) };
+    ctx.window = ctx;
+    vm.runInNewContext(code, ctx);
+    return seen;
+}
+
+test('-Rtl off: applies only the custom font, never the direction logic', () => {
+    const off = runPayload('off', 'Heebo');
+    assert.ok(!off.styles.includes('claude-rtl-styles'), 'no RTL stylesheet');
+    assert.deepStrictEqual(off.listeners, [], 'no input listener');
+    assert.strictEqual(off.observers, 0, 'no DOM observer');
+
+    for (const mode of ['on', null]) { // null: placeholder left unreplaced = on
+        const on = runPayload(mode, '');
+        assert.ok(on.styles.includes('claude-rtl-styles'), `RTL stylesheet (${mode})`);
+    }
+    assert.strictEqual(assemble().split("'__RTL_TEXT_MODE__'").length - 1, 1, 'mode placeholder exactly once');
+});
+
 test('unreplaced placeholders fall back to off / arabic scope', () => {
     // The payload guards:
     //   if (CUSTOM_FONT.indexOf('__') === 0) CUSTOM_FONT = '';
