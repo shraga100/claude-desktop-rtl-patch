@@ -447,18 +447,32 @@ try {
     Assert (Sync-ClaudeCodeHebrew 'on') "installs ($($script:CcOut -join ' | '))"
     $settings = [IO.File]::ReadAllText((Join-Path $ccDir 'settings.json')) | ConvertFrom-Json
     $stopCmd = $settings.hooks.Stop[0].hooks[0].command
-    Assert ($stopCmd -like 'powershell.exe *claude-rtl-hebrew.ps1" stop') 'registers the Stop hook'
+    Assert ($stopCmd -eq ('"' + $script:NodeExe.Replace('\', '/') + '" "' + (Join-Path $ccDir 'hooks\claude-rtl-hebrew.cjs').Replace('\', '/') + '" stop')) "registers the Stop hook ($stopCmd)"
     Assert ((Get-ChildItem -LiteralPath $global:RtlStateDir -Directory -Filter 'work-*').Count -eq 0) 'leaves no work folder behind'
 
-    # Run the installed hook the way Claude Code does.
-    $hookFile = Join-Path $ccDir 'hooks\claude-rtl-hebrew.ps1'
+    # Run each installed command line exactly as settings.json has it, through
+    # cmd.exe the way Node runs a shell command (cmd /d /s /c "..."). Read from
+    # the file, since PowerShell 5.1 mangles quotes passed to a native program.
+    $hookFile = Join-Path $ccDir 'hooks\claude-rtl-hebrew.cjs'
+    $runner = Join-Path $ccRoot 'run-hook.cjs'
+    [IO.File]::WriteAllText($runner, @'
+const fs = require('fs'), { execSync } = require('child_process');
+const [settingsFile, event, inputFile] = process.argv.slice(2);
+const cmd = JSON.parse(fs.readFileSync(settingsFile, 'utf8')).hooks[event][0].hooks[0].command;
+process.stdout.write(execSync(cmd, { input: fs.readFileSync(inputFile), shell: 'cmd.exe' }));
+'@)
+    function Invoke-InstalledHook([string]$HookEvent, [string]$Json) {
+        $inFile = Join-Path $ccRoot 'in.json'
+        [IO.File]::WriteAllText($inFile, $Json)
+        return ((& $script:NodeExe $runner (Join-Path $ccDir 'settings.json') $HookEvent $inFile) -join '')
+    }
     $english = '{"last_assistant_message":"Now I am checking the configuration file and the hooks to see what is going on."}'
-    $out = ($english | powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hookFile stop) -join ''
+    $out = Invoke-InstalledHook 'Stop' $english
     Assert ($out -like '{"decision":"block"*' -and $out -notmatch '[^\x00-\x7F]') 'installed hook blocks an English final answer (ASCII JSON)'
     $hebrew = '{"last_assistant_message":"\u05e1\u05d9\u05d9\u05de\u05ea\u05d9 \u05dc\u05d1\u05d3\u05d5\u05e7."}'
-    $out = ($hebrew | powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hookFile stop) -join ''
+    $out = Invoke-InstalledHook 'Stop' $hebrew
     Assert (-not $out) 'installed hook lets a Hebrew final answer through'
-    $out = ('{"source":"compact"}' | powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hookFile session) -join ''
+    $out = Invoke-InstalledHook 'SessionStart' '{"source":"compact"}'
     Assert ($out -like '*"hookEventName":"SessionStart"*') 'installed hook adds the reminder at session start'
 
     Assert (Sync-ClaudeCodeHebrew 'off') 'removes'

@@ -1,0 +1,181 @@
+'use strict';
+// claude-rtl-hebrew.cjs -- Claude Code hook that keeps the text Claude shows the
+// user in Hebrew (installed by the Claude RTL patch, option F / -ClaudeCodeHebrew).
+// Runs on the node.exe the patch itself uses; starts in a few hundredths of a
+// second, so it can run after every tool call.
+//
+// One script for four hook events; the first argument says which:
+//   session  SessionStart      the Hebrew reminder (after a compaction, also a note
+//                              that the summary being English changes nothing)
+//   prompt   UserPromptSubmit  the reminder (plus a note when the message itself is
+//                              mostly English: a pasted text or another session's brief)
+//   post     PostToolUse       a warning quoting the last line Claude wrote if it was
+//                              English, otherwise a short reminder every 4th tool call
+//   stop     Stop              blocks a final answer written mostly in English and
+//                              asks for it again in Hebrew (once per turn, never a loop)
+//
+// Writes ASCII-only JSON, so no console code page can garble the Hebrew. Never
+// fails loudly: any error means no output and exit code 0.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const MIN_LATIN = 25;          // fewer Latin letters than this = not worth checking
+const MAX_LATIN_SHARE = 0.5;   // Latin share of all letters above which the text counts as English
+const REMIND_EVERY = 4;        // post: the routine reminder goes out on every Nth tool call
+const TAIL_BYTES = 400000;
+
+const REMINDER = 'חובה לכתוב בעברית את כל הטקסט שהמשתמש רואה: התשובות, שורות ההתקדמות הקצרות בין הכלים, ' +
+    'תיאורי הפקודות, שמות שלבי המשימה, תיבת הסיכום והתשובה הסופית — מהשורה הראשונה ועד האחרונה, ' +
+    'גם כשהפלט של הכלים באנגלית. קוד, פקודות, הודעות commit, שמות קבצים ומזהים נשארים בשפת המקור.';
+// A conversation that opens in English tends to stay English, reminders or not.
+const ENGLISH_PROMPT_NOTE = 'שים לב: ההודעה הזו כתובה ברובה באנגלית, כנראה הנחיה שכתב סשן אחר או טקסט מודבק. ' +
+    'זו לא סיבה לענות באנגלית: כבר השורה הראשונה שתכתוב, וכל שורה אחריה, בעברית.';
+// The summary a compaction writes is English.
+const COMPACT_NOTE = 'הסיכום של השיחה עד כה כתוב באנגלית, כי כך נוצר בדחיסה. הוא לא משנה את שפת התשובות: ' +
+    'המשך לכתוב למשתמש בעברית.';
+const POST_REMINDER = 'תזכורת: כל טקסט שהמשתמש רואה (שורות התקדמות, תיאורי פקודות, תשובה סופית) — בעברית.';
+
+function clean(text) {
+    return text
+        .replace(/```[\s\S]*?```/g, ' ')          // code blocks
+        .replace(/`[^`]*`/g, ' ')                  // inline code
+        .replace(/\]\([^)]*\)/g, ']')              // link targets
+        .replace(/https?:\/\/\S+/g, ' ')           // URLs
+        .replace(/\S*[\/\\._:=#@$<>{}]\S*/g, ' ')  // paths, files, identifiers
+        .replace(/\b[A-Z0-9_]{2,}\b/g, ' ');       // ALLCAPS / acronyms
+}
+
+function isEnglish(text) {
+    if (typeof text !== 'string' || !text) return false;
+    const t = clean(text);
+    const heb = (t.match(/[\u0590-\u05ff]/g) || []).length;
+    const lat = (t.match(/[A-Za-z]/g) || []).length;
+    return lat >= MIN_LATIN && lat / Math.max(1, heb + lat) > MAX_LATIN_SHARE;
+}
+
+function isRealUserMessage(content) {
+    if (typeof content === 'string') return true;
+    return Array.isArray(content) && content.some(b => b && b.type === 'text');
+}
+
+// The last text Claude wrote in the current turn, read from the end of the
+// transcript only (fast on huge transcripts), walking backwards until the
+// user's last real message.
+function lastAssistantText(file) {
+    if (typeof file !== 'string' || !file) return null;
+    let fd;
+    try { fd = fs.openSync(file, 'r'); } catch (_) { return null; }
+    let data, cut;
+    try {
+        const size = fs.fstatSync(fd).size;
+        const start = Math.max(0, size - TAIL_BYTES);
+        const buf = Buffer.alloc(size - start);
+        let read = 0;
+        while (read < buf.length) {
+            const n = fs.readSync(fd, buf, read, buf.length - read, start + read);
+            if (n <= 0) break;
+            read += n;
+        }
+        data = buf.subarray(0, read).toString('utf8');
+        cut = start > 0;
+    } finally { fs.closeSync(fd); }
+    const lines = data.split('\n');
+    const first = cut ? 1 : 0;   // a cut first line is not JSON
+    for (let i = lines.length - 1; i >= first; i--) {
+        const line = lines[i];
+        if (!/"type"\s*:\s*"(user|assistant)"/.test(line)) continue;
+        let row;
+        try { row = JSON.parse(line); } catch (_) { continue; }
+        const content = row && row.message && row.message.content;
+        if (row.type === 'user') {
+            if (isRealUserMessage(content)) return null;
+        } else if (row.type === 'assistant' && Array.isArray(content)) {
+            const texts = content.filter(b => b && b.type === 'text' && typeof b.text === 'string' && b.text.trim());
+            if (texts.length) return texts[texts.length - 1].text;
+        }
+    }
+    return null;
+}
+
+// Tool calls per session, in a small file under %TEMP%. Returns the new count.
+function bumpCounter(sessionId) {
+    const sid = String(sessionId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80) || 'default';
+    const dir = path.join(os.tmpdir(), 'claude-rtl-hebrew-hook');
+    const file = path.join(dir, sid + '.count');
+    let n = 0;
+    try { n = parseInt(fs.readFileSync(file, 'ascii').trim(), 10) || 0; } catch (_) { n = 0; }
+    n++;
+    try {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(file, String(n), 'ascii');
+    } catch (_) { }
+    return n;
+}
+
+function firstLine(text, max) {
+    return text.trim().split(/\r?\n/)[0].slice(0, max);
+}
+
+function asciiJson(value) {
+    return JSON.stringify(value).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
+// Returns the hook's JSON output for this input, or null for none.
+function respond(mode, data) {
+    if (mode === 'prompt' || mode === 'session') {
+        let msg = REMINDER;
+        if (mode === 'prompt' && isEnglish(data.prompt)) msg += ' ' + ENGLISH_PROMPT_NOTE;
+        else if (mode === 'session' && data.source === 'compact') msg += ' ' + COMPACT_NOTE;
+        const hookEventName = mode === 'prompt' ? 'UserPromptSubmit' : 'SessionStart';
+        return { hookSpecificOutput: { hookEventName, additionalContext: msg } };
+    }
+    if (mode === 'post') {
+        let last = null;
+        try { last = lastAssistantText(data.transcript_path); } catch (_) { last = null; }
+        let msg;
+        if (last && isEnglish(last)) {
+            msg = 'אזהרה: השורה האחרונה שכתבת למשתמש יצאה באנגלית ("' + firstLine(last, 80) +
+                '"). מעכשיו כתוב כל טקסט למשתמש בעברית בלבד.';
+        } else if (bumpCounter(data.session_id) % REMIND_EVERY === 0) {
+            msg = POST_REMINDER;
+        } else {
+            return null;
+        }
+        return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: msg } };
+    }
+    // Stop: already blocked once in this turn -> let it end.
+    if (data.stop_hook_active) return null;
+    // Only the final answer: lines from mid-turn were already shown and are
+    // handled by the post mode.
+    let final = data.last_assistant_message;
+    if (!(typeof final === 'string' && final.trim())) {
+        try { final = lastAssistantText(data.transcript_path); } catch (_) { final = null; }
+    }
+    if (!final || !isEnglish(final)) return null;
+    return {
+        decision: 'block',
+        reason: 'בדיקת שפה נכשלה: התשובה הסופית שכתבת למשתמש יצאה באנגלית ("' + firstLine(final, 120) +
+            '"). המשתמש דורש שכל טקסט גלוי — שורות התקדמות ותשובה סופית — יהיה בעברית. ' +
+            'כתוב עכשיו את התשובה הסופית מחדש, כולה בעברית (קוד, פקודות, שמות קבצים ומזהים נשארים כמו שהם), ' +
+            'בלי להריץ שוב כלים.'
+    };
+}
+
+module.exports = { respond, isEnglish, lastAssistantText };
+
+if (require.main === module) {
+    const mode = process.argv[2] || 'stop';
+    const chunks = [];
+    process.stdin.on('data', c => chunks.push(c));
+    process.stdin.on('error', () => {});
+    process.stdin.on('end', () => {
+        try {
+            const raw = Buffer.concat(chunks).toString('utf8').replace(/^\ufeff/, '');
+            if (!raw.trim()) return;
+            const out = respond(mode, JSON.parse(raw) || {});
+            if (out) process.stdout.write(asciiJson(out));
+        } catch (_) { }
+    });
+}

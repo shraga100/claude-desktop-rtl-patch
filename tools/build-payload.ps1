@@ -182,7 +182,7 @@ $updated = [regex]::Replace($updated, $ccHelperPattern, $ccHelperEvaluator, [Sys
 # ...and the files it installs, as JSON with every non-ASCII char escaped (\uXXXX).
 $ccFilesJs = "const fs=require('fs'),p=require('path');const d=process.argv[1];" +
     "const r=f=>fs.readFileSync(p.join(d,f),'utf8').replace(/^\uFEFF/,'').replace(/\r\n/g,'\n');" +
-    "const o={hook:r('hook.ps1'),outputStyle:r('output-style.md'),claudeMd:r('claude-md.md')};" +
+    "const o={hook:r('hook.cjs'),outputStyle:r('output-style.md'),claudeMd:r('claude-md.md')};" +
     "process.stdout.write(JSON.stringify(o,null,1).replace(/[\u007f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')))"
 $ccFiles = (@(& node -e $ccFilesJs $ccResDir) -join "`n").TrimEnd("`n")
 if (-not $? -or -not $ccFiles.StartsWith('{')) { Write-Host "Packing src/claude-code-hebrew failed - aborting." -ForegroundColor Red; exit 1 }

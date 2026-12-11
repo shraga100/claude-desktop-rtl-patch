@@ -219,14 +219,14 @@ It works with or without the other features. If **C** (window layout left-to-rig
 
 Claude Code (the **Code** tab in Claude Desktop, or `claude` in a terminal) tends to slip into English: it reads a lot of English tool output, and its progress lines and answers follow. Option **F** (or `-ClaudeCodeHebrew on`) sets it up to write to you in Hebrew, from the first line of a session to the last:
 
-- **Hooks** (a PowerShell script, no Python needed) remind Claude at the start of every session, after a context compaction, with every message and while it works, and quote back a progress line that came out in English. A final answer written in English is sent back once to be rewritten in Hebrew.
+- **Hooks** (a small Node.js script; Node is already required by the patch, so nothing new to install) remind Claude at the start of every session, after a context compaction, with every message and while it works, and quote back a progress line that came out in English. A final answer written in English is sent back once to be rewritten in Hebrew.
 - **Instructions:** a `hebrew` output style and a language section in `CLAUDE.md`: what is written in Hebrew, and what stays as it is (code, commands, file names and identifiers).
 
 Good to know:
 
-- **Where it goes:** your Claude Code folder, `%USERPROFILE%\.claude`: `hooks\claude-rtl-hebrew.ps1`, `output-styles\claude-rtl-hebrew.md`, four hook entries in `settings.json` (plus `"language"` and `"outputStyle"` when you have not set them) and a marked section in `CLAUDE.md`. Nothing in Claude Desktop changes, so when F is the only option on, Claude is not even closed.
+- **Where it goes:** your Claude Code folder, `%USERPROFILE%\.claude`: `hooks\claude-rtl-hebrew.cjs`, `output-styles\claude-rtl-hebrew.md`, four hook entries in `settings.json` (plus `"language"` and `"outputStyle"` when you have not set them) and a marked section in `CLAUDE.md`. Nothing in Claude Desktop changes, so when F is the only option on, Claude is not even closed.
 - **Your settings stay yours:** your own hooks, settings and `CLAUDE.md` text are kept, and a value you set is never replaced. If you already have Hebrew hooks, a `hebrew` output style or a language section of your own, that part is skipped. The first change to `settings.json` keeps a copy of it as `settings.json.before-claude-rtl`.
-- **Takes effect** in new Claude Code sessions. Each hook run takes under a second.
+- **Takes effect** in new Claude Code sessions. Each hook run takes a few hundredths of a second, so running after every tool call costs nothing noticeable. The hooks use the `node.exe` the patch found; if you move or reinstall Node elsewhere, apply the patch again.
 - **Turning it off:** **F** in the menu (or `-ClaudeCodeHebrew off`), then apply; removing the patch (**2**) also takes it away. Only what the patch added is removed.
 
 ---

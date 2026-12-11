@@ -1,7 +1,8 @@
 'use strict';
 // Optional "Claude Code in Hebrew" (patch.ps1 -ClaudeCodeHebrew, menu option F).
 // Installs into / removes from a Claude Code config folder (normally ~\.claude):
-//   hooks\claude-rtl-hebrew.ps1          the hook script (PowerShell, no Python)
+//   hooks\claude-rtl-hebrew.cjs          the hook script, run by the same node.exe
+//                                        the patch uses (no Python needed)
 //   settings.json                        four hook entries running it, plus
 //                                        "language" / "outputStyle" when not set
 //   output-styles\claude-rtl-hebrew.md   the "hebrew" output style
@@ -17,7 +18,9 @@
 const fs = require('fs');
 const path = require('path');
 
-const HOOK_FILE = 'claude-rtl-hebrew.ps1';
+const HOOK_FILE = 'claude-rtl-hebrew.cjs';
+// The first version of this option ran a PowerShell hook; replaced on install.
+const OLD_HOOK_FILE = 'claude-rtl-hebrew.ps1';
 const STYLE_FILE = 'claude-rtl-hebrew.md';
 const STYLE_NAME = 'hebrew';
 const LANGUAGE = 'hebrew';
@@ -65,13 +68,16 @@ function removeFile(p) {
     }
 }
 
-function hookCommand(dir, mode) {
-    const file = path.join(dir, 'hooks', HOOK_FILE).replace(/\\/g, '/');
-    return 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + file + '" ' + mode;
+// Both paths absolute and quoted, with forward slashes: the command works the
+// same whether Claude Code runs it through Git Bash or cmd.exe, and does not
+// depend on node being on the PATH Claude Code sees.
+function hookCommand(dir, mode, nodePath) {
+    const slash = (s) => s.replace(/\\/g, '/');
+    return '"' + slash(nodePath) + '" "' + slash(path.join(dir, 'hooks', HOOK_FILE)) + '" ' + mode;
 }
 
 function isOurs(hook) {
-    return !!(hook && typeof hook.command === 'string' && hook.command.indexOf(HOOK_FILE) !== -1);
+    return !!(hook && typeof hook.command === 'string' && /claude-rtl-hebrew\.(cjs|ps1)\b/.test(hook.command));
 }
 
 // Commands of other hooks that look like a Hebrew-language setup of their own.
@@ -114,12 +120,12 @@ function stripOurHooks(settings, prune) {
     return removed;
 }
 
-function addOurHooks(settings, dir) {
+function addOurHooks(settings, dir, nodePath) {
     if (!settings.hooks || typeof settings.hooks !== 'object' || Array.isArray(settings.hooks)) settings.hooks = {};
     for (const [event, mode, matcher] of EVENTS) {
         const group = {};
         if (matcher) group.matcher = matcher;
-        group.hooks = [{ type: 'command', command: hookCommand(dir, mode), timeout: 15 }];
+        group.hooks = [{ type: 'command', command: hookCommand(dir, mode, nodePath), timeout: 15 }];
         if (!Array.isArray(settings.hooks[event])) settings.hooks[event] = [];
         settings.hooks[event].push(group);
     }
@@ -168,6 +174,7 @@ function paths(dir) {
         dir,
         hooksDir: path.join(dir, 'hooks'),
         hookFile: path.join(dir, 'hooks', HOOK_FILE),
+        oldHookFile: path.join(dir, 'hooks', OLD_HOOK_FILE),
         stylesDir: path.join(dir, 'output-styles'),
         styleFile: path.join(dir, 'output-styles', STYLE_FILE),
         settings: path.join(dir, 'settings.json'),
@@ -175,10 +182,11 @@ function paths(dir) {
     };
 }
 
-function install(dir, files, manifestFile) {
+function install(dir, files, manifestFile, nodePath) {
     const p = paths(path.resolve(dir));
     const report = { action: 'install', dir: p.dir, hooks: '', outputStyle: '', claudeMd: '', language: '', outputStyleSetting: '', notes: [] };
-    assertNoLinks([p.dir, p.hooksDir, p.hookFile, p.stylesDir, p.styleFile, p.settings, p.claudeMd]);
+    if (typeof nodePath !== 'string' || !path.isAbsolute(nodePath)) throw new Error('the absolute path of node.exe is required');
+    assertNoLinks([p.dir, p.hooksDir, p.hookFile, p.oldHookFile, p.stylesDir, p.styleFile, p.settings, p.claudeMd]);
 
     // Read and validate everything before writing anything.
     const settingsText = readText(p.settings);
@@ -199,8 +207,8 @@ function install(dir, files, manifestFile) {
     fs.mkdirSync(p.stylesDir, { recursive: true });
     assertNoLinks([p.hooksDir, p.stylesDir]);
 
-    // Hook script (BOM: Windows PowerShell reads a BOM-less script in the ANSI code page).
-    writeAtomic(p.hookFile, files.hook, true);
+    writeAtomic(p.hookFile, files.hook, false);
+    removeFile(p.oldHookFile);
 
     // settings.json
     const original = JSON.stringify(settings);
@@ -211,7 +219,7 @@ function install(dir, files, manifestFile) {
         report.hooks = 'skipped';
         report.notes.push('Hebrew hooks of your own are already set (' + foreign[0] + '); not adding a second set.');
     } else {
-        addOurHooks(settings, p.dir);
+        addOurHooks(settings, p.dir, nodePath);
         report.hooks = 'installed';
     }
     if (settings.language === undefined) { settings.language = LANGUAGE; mine.language = true; report.language = 'set'; }
@@ -267,7 +275,7 @@ function remove(dir, manifestFile) {
     const p = paths(path.resolve(dir));
     const report = { action: 'remove', dir: p.dir, hooks: '', outputStyle: '', claudeMd: '', language: '', outputStyleSetting: '', notes: [] };
     if (!fs.existsSync(p.dir)) { report.hooks = report.outputStyle = report.claudeMd = 'absent'; return report; }
-    assertNoLinks([p.dir, p.hooksDir, p.hookFile, p.stylesDir, p.styleFile, p.settings, p.claudeMd]);
+    assertNoLinks([p.dir, p.hooksDir, p.hookFile, p.oldHookFile, p.stylesDir, p.styleFile, p.settings, p.claudeMd]);
     const all = loadManifest(manifestFile);
     const key = p.dir.toLowerCase();
     const mine = all[key] || {};
@@ -293,6 +301,7 @@ function remove(dir, manifestFile) {
     }
 
     removeFile(p.hookFile);
+    removeFile(p.oldHookFile);
     report.outputStyle = removeFile(p.styleFile) ? 'removed' : 'absent';
 
     const mdText = readText(p.claudeMd);
@@ -319,14 +328,14 @@ function asciiJson(value) {
 module.exports = { install, remove, hookCommand, foreignHebrewHooks, stripOurHooks, stripSection, MD_START, MD_END, HOOK_FILE, STYLE_FILE };
 
 if (require.main === module) {
-    // Usage: node claude-code-hebrew.cjs install <claudeDir> <files.json> <manifest.json>
+    // Usage: node claude-code-hebrew.cjs install <claudeDir> <files.json> <manifest.json> <node.exe>
     //        node claude-code-hebrew.cjs remove  <claudeDir> <manifest.json>
-    const [action, dir, a, b] = process.argv.slice(2);
+    const [action, dir, a, b, c] = process.argv.slice(2);
     try {
         let report;
-        if (action === 'install' && dir && a && b) report = install(dir, JSON.parse(fs.readFileSync(a, 'utf8')), b);
+        if (action === 'install' && dir && a && b && c) report = install(dir, JSON.parse(fs.readFileSync(a, 'utf8')), b, c);
         else if (action === 'remove' && dir && a) report = remove(dir, a);
-        else throw new Error('usage: claude-code-hebrew.cjs install <dir> <files.json> <manifest.json> | remove <dir> <manifest.json>');
+        else throw new Error('usage: claude-code-hebrew.cjs install <dir> <files.json> <manifest.json> <node.exe> | remove <dir> <manifest.json>');
         report.ok = true;
         process.stdout.write(asciiJson(report) + '\n');
     } catch (e) {

@@ -7,11 +7,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const cc = require('../src/claude-code-hebrew.cjs');
+const hook = require('../src/claude-code-hebrew/hook.cjs');
+const { spawnSync } = require('node:child_process');
+const NODE = process.execPath;
 
 const RES = path.join(__dirname, '..', 'src', 'claude-code-hebrew');
 const strip = (s) => s.replace(/^\uFEFF/, '');
 const FILES = {
-    hook: strip(fs.readFileSync(path.join(RES, 'hook.ps1'), 'utf8')),
+    hook: strip(fs.readFileSync(path.join(RES, 'hook.cjs'), 'utf8')),
     outputStyle: strip(fs.readFileSync(path.join(RES, 'output-style.md'), 'utf8')),
     claudeMd: strip(fs.readFileSync(path.join(RES, 'claude-md.md'), 'utf8'))
 };
@@ -28,7 +31,7 @@ const ourCommands = (s) => Object.values(s.hooks || {}).flat().flatMap(g => g.ho
 
 test('fresh folder: installs everything, and remove leaves nothing behind', t => {
     const { dir, manifest } = setup(t);
-    const r = cc.install(dir, FILES, manifest);
+    const r = cc.install(dir, FILES, manifest, NODE);
     assert.equal(r.hooks, 'installed');
     assert.equal(r.outputStyle, 'installed');
     assert.equal(r.claudeMd, 'installed');
@@ -38,11 +41,9 @@ test('fresh folder: installs everything, and remove leaves nothing behind', t =>
     assert.equal(s.outputStyle, 'hebrew');
     assert.deepEqual(Object.keys(s.hooks).sort(), ['PostToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit']);
     assert.equal(s.hooks.SessionStart[0].matcher, 'startup|resume|compact|clear');
-    assert.match(s.hooks.PostToolUse[0].hooks[0].command, /^powershell\.exe .* -File ".*\/hooks\/claude-rtl-hebrew\.ps1" post$/);
-    assert.ok(!s.hooks.PostToolUse[0].hooks[0].command.includes('\\'), 'forward slashes only');
-
-    const hook = fs.readFileSync(path.join(dir, 'hooks', cc.HOOK_FILE));
-    assert.deepEqual([...hook.subarray(0, 3)], [0xef, 0xbb, 0xbf], 'hook script has a UTF-8 BOM');
+    const cmd = s.hooks.PostToolUse[0].hooks[0].command;
+    assert.equal(cmd, '"' + NODE.replace(/\\/g, '/') + '" "' + path.join(dir, 'hooks', cc.HOOK_FILE).replace(/\\/g, '/') + '" post');
+    assert.equal(read(path.join(dir, 'hooks', cc.HOOK_FILE)), FILES.hook);
     assert.ok(read(path.join(dir, 'CLAUDE.md')).startsWith(cc.MD_START));
     assert.ok(fs.existsSync(path.join(dir, 'output-styles', cc.STYLE_FILE)));
 
@@ -67,7 +68,7 @@ test('existing settings and CLAUDE.md: keeps the user\'s values, and remove rest
     const md = '# My rules\r\n\r\nUse tabs.\r\n';
     fs.writeFileSync(path.join(dir, 'CLAUDE.md'), md);
 
-    const r = cc.install(dir, FILES, manifest);
+    const r = cc.install(dir, FILES, manifest, NODE);
     assert.equal(r.language, 'kept');
     assert.equal(r.outputStyleSetting, 'set');
     const s = json(path.join(dir, 'settings.json'));
@@ -87,10 +88,10 @@ test('existing settings and CLAUDE.md: keeps the user\'s values, and remove rest
 
 test('installing twice changes nothing the second time', t => {
     const { dir, manifest } = setup(t);
-    cc.install(dir, FILES, manifest);
+    cc.install(dir, FILES, manifest, NODE);
     const s1 = read(path.join(dir, 'settings.json'));
     const m1 = read(path.join(dir, 'CLAUDE.md'));
-    cc.install(dir, FILES, manifest);
+    cc.install(dir, FILES, manifest, NODE);
     assert.equal(read(path.join(dir, 'settings.json')), s1);
     assert.equal(read(path.join(dir, 'CLAUDE.md')), m1);
     assert.equal(ourCommands(json(path.join(dir, 'settings.json'))).length, 4);
@@ -110,7 +111,7 @@ test('an existing Hebrew setup is left alone, not doubled', t => {
     fs.writeFileSync(path.join(dir, 'output-styles', 'hebrew.md'), '---\nname: hebrew\n---\nmine\n');
     fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '# \u05e9\u05e4\u05d4\n\nmine\n');
 
-    const r = cc.install(dir, FILES, manifest);
+    const r = cc.install(dir, FILES, manifest, NODE);
     assert.equal(r.hooks, 'skipped');
     assert.equal(r.outputStyle, 'skipped');
     assert.equal(r.claudeMd, 'skipped');
@@ -126,11 +127,30 @@ test('an existing Hebrew setup is left alone, not doubled', t => {
     assert.equal(after.hooks.Stop.length, 1);
 });
 
+test('upgrade from the PowerShell hook: its entries and file are replaced', t => {
+    const { dir, manifest } = setup(t);
+    fs.mkdirSync(path.join(dir, 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'hooks', 'claude-rtl-hebrew.ps1'), 'old');
+    const old = 'powershell.exe -NoProfile -File "C:/u/.claude/hooks/claude-rtl-hebrew.ps1" stop';
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: old }] }] } }));
+    const r = cc.install(dir, FILES, manifest, NODE);
+    assert.equal(r.hooks, 'installed', 'its own old entries are not mistaken for foreign Hebrew hooks');
+    const s = json(path.join(dir, 'settings.json'));
+    assert.equal(s.hooks.Stop.length, 1);
+    assert.match(s.hooks.Stop[0].hooks[0].command, /claude-rtl-hebrew\.cjs" stop$/);
+    assert.ok(!fs.existsSync(path.join(dir, 'hooks', 'claude-rtl-hebrew.ps1')));
+});
+
+test('install needs the absolute node.exe path', t => {
+    const { dir, manifest } = setup(t);
+    assert.throws(() => cc.install(dir, FILES, manifest, 'node'), /absolute path of node\.exe/);
+});
+
 test('invalid settings.json: refuses before writing anything', t => {
     const { dir, manifest } = setup(t);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'settings.json'), '{ "a": 1, }');
-    assert.throws(() => cc.install(dir, FILES, manifest), /not valid JSON/);
+    assert.throws(() => cc.install(dir, FILES, manifest, NODE), /not valid JSON/);
     assert.ok(!fs.existsSync(path.join(dir, 'hooks')));
     assert.ok(!fs.existsSync(path.join(dir, 'CLAUDE.md')));
     assert.equal(read(path.join(dir, 'settings.json')), '{ "a": 1, }');
@@ -142,7 +162,7 @@ test('never follows a link (junction) in the config folder', t => {
     const elsewhere = path.join(root, 'elsewhere');
     fs.mkdirSync(elsewhere);
     fs.symlinkSync(elsewhere, path.join(dir, 'hooks'), 'junction');
-    assert.throws(() => cc.install(dir, FILES, manifest), /refusing to follow a link/);
+    assert.throws(() => cc.install(dir, FILES, manifest, NODE), /refusing to follow a link/);
     assert.deepEqual(fs.readdirSync(elsewhere), []);
 });
 
@@ -159,4 +179,60 @@ test('resources: ASCII-safe helper, BOM-free sources for embedding', () => {
     assert.match(FILES.outputStyle, /^---\r?\nname: hebrew\r?\n/);
     assert.match(FILES.outputStyle, /keep-coding-instructions: true/);
     assert.match(FILES.claudeMd, /^# \u05e9\u05e4\u05d4/);
+});
+
+// --- the hook itself --------------------------------------------------------------
+const EN = 'Now I am checking the configuration file and the hooks to see what is going on.';
+const HE = '\u05e1\u05d9\u05d9\u05de\u05ea\u05d9 \u05dc\u05d1\u05d3\u05d5\u05e7 \u05d0\u05ea \u05d4\u05e7\u05d5\u05d1\u05e5 config.json \u05d5\u05d0\u05ea `npm test`.';
+
+test('hook: tells English from Hebrew, ignoring code, paths and identifiers', () => {
+    assert.equal(hook.isEnglish(EN), true);
+    assert.equal(hook.isEnglish(HE), false);
+    assert.equal(hook.isEnglish('No response requested.'), false, 'too short to judge');
+    assert.equal(hook.isEnglish(HE + ' ```\nconst something = require("a lot of english words here");\n```'), false);
+});
+
+test('hook: Stop blocks an English final answer once, never a Hebrew one', () => {
+    assert.equal(hook.respond('stop', { last_assistant_message: EN }).decision, 'block');
+    assert.equal(hook.respond('stop', { last_assistant_message: HE }), null);
+    assert.equal(hook.respond('stop', { last_assistant_message: EN, stop_hook_active: true }), null);
+});
+
+test('hook: reminders at session start and with each message', () => {
+    const s = hook.respond('session', { source: 'compact' }).hookSpecificOutput;
+    assert.equal(s.hookEventName, 'SessionStart');
+    const plain = hook.respond('session', { source: 'startup' }).hookSpecificOutput.additionalContext;
+    assert.ok(s.additionalContext.length > plain.length, 'after a compaction it adds a note');
+    const p1 = hook.respond('prompt', { prompt: HE }).hookSpecificOutput.additionalContext;
+    const p2 = hook.respond('prompt', { prompt: EN }).hookSpecificOutput.additionalContext;
+    assert.ok(p2.length > p1.length, 'an English message gets an extra note');
+});
+
+test('hook: post reads the transcript tail and warns about an English line', t => {
+    const { root } = setup(t);
+    const file = path.join(root, 't.jsonl');
+    const rows = [
+        { type: 'user', message: { content: HE } },
+        { type: 'assistant', message: { content: [{ type: 'text', text: EN }, { type: 'tool_use', name: 'Bash' }] } },
+        { type: 'user', message: { content: [{ type: 'tool_result', content: 'ok' }] } }
+    ];
+    fs.writeFileSync(file, 'x'.repeat(500000) + '\n' + rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+    assert.equal(hook.lastAssistantText(file), EN, 'found past a cut first line in a big file');
+    const out = hook.respond('post', { transcript_path: file, session_id: 'test-' + Date.now() });
+    assert.match(out.hookSpecificOutput.additionalContext, /Now I am checking/);
+    // A new real user message starts a new turn: nothing to warn about.
+    fs.appendFileSync(file, JSON.stringify({ type: 'user', message: { content: HE } }) + '\n');
+    assert.equal(hook.lastAssistantText(file), null);
+});
+
+test('hook: run as a process, it prints ASCII-only JSON and exits 0', () => {
+    const run = (mode, input) => spawnSync(NODE, [path.join(RES, 'hook.cjs'), mode], { input: JSON.stringify(input) });
+    const r = run('stop', { last_assistant_message: EN });
+    assert.equal(r.status, 0);
+    const text = r.stdout.toString('latin1');
+    assert.ok(!/[^\x00-\x7F]/.test(text), 'ASCII only');
+    assert.equal(JSON.parse(text).decision, 'block');
+    const bad = spawnSync(NODE, [path.join(RES, 'hook.cjs'), 'stop'], { input: 'not json' });
+    assert.equal(bad.status, 0);
+    assert.equal(bad.stdout.length, 0);
 });
