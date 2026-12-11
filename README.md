@@ -35,6 +35,7 @@ Auto-detects RTL text and aligns direction where it should, without breaking Eng
 - **Handles code, math formulas, and tables** — code blocks and LaTeX (`$x^2$`, `$$…$$`) stay left-to-right inside Hebrew, and Hebrew tables read right-to-left.
 - **Fixes the broken window UI on RTL systems** (see the note below).
 - **Optional: Claude's interface in Hebrew.** Unlocks Anthropic's own Hebrew translation of the menus and settings, which Claude ships but hides ([details](#-optional-claudes-interface-in-hebrew)).
+- **Optional: Claude Code answers in Hebrew.** Hooks and instructions that keep Claude Code (the Code tab, or `claude` in a terminal) writing to you in Hebrew ([details](#-optional-claude-code-answers-in-hebrew)).
 - **Backs up every file it touches**, with one-click restore and automatic rollback if anything goes wrong.
 - **Stays applied across updates** (optional), via a desktop shortcut or a background auto-updater.
 
@@ -84,6 +85,7 @@ When you run the script, you get an interactive menu in two parts. The top line 
 | **C** | Window layout left-to-right | OFF | Stops Claude 19+ from flipping its sidebar and title bar on Hebrew/Arabic Windows ([details](#️-keep-the-layout-ltr-on-hebrewarabic-windows-optional)) |
 | **D** | Built-in browser fingerprint fix | OFF | Helps sites in Claude's built-in browser pass bot checks such as Cloudflare ([details](#-optional-built-in-browser-fingerprint-fix)) |
 | **E** | Hebrew interface (official) | OFF | Unlocks Anthropic's own Hebrew translation of Claude's menus and settings ([details](#-optional-claudes-interface-in-hebrew)) |
+| **F** | Claude Code answers in Hebrew | OFF | Keeps Claude Code (Code tab, terminal) writing to you in Hebrew; does not touch Claude Desktop ([details](#-optional-claude-code-answers-in-hebrew)) |
 
 **Actions**
 
@@ -107,9 +109,10 @@ Each feature can be applied on its own. Switch **A** off for a patch without the
 | Only the browser fingerprint fix | `.\patch.ps1 -Rtl off -FixBrowserFingerprint on` |
 | Only a custom font | `.\patch.ps1 -Rtl off -CustomFont "Heebo" -CustomFontScope hebrew` |
 | Claude's interface in Hebrew, plus text direction | `.\patch.ps1 -HebrewUi auto` |
-| Everything | `.\patch.ps1 -CustomFont "Heebo" -CustomFontScope hebrew -ForceEnglishLocale on -FixBrowserFingerprint on -HebrewUi auto` |
+| Only Claude Code in Hebrew (Claude Desktop untouched) | `.\patch.ps1 -Rtl off -ClaudeCodeHebrew on` |
+| Everything | `.\patch.ps1 -CustomFont "Heebo" -CustomFontScope hebrew -ForceEnglishLocale on -FixBrowserFingerprint on -HebrewUi auto -ClaudeCodeHebrew on` |
 
-`-Rtl` and `-FixBrowserFingerprint` take `on` or `off`; `-ForceEnglishLocale` also takes `en-GB` / `en-US`; `-HebrewUi` takes `auto`, `menu` or `off`; `-CustomFont none` turns the font off. Whatever you choose, applying the patch edits `app.asar` and re-signs `claude.exe` and `cowork-svc.exe`: that is how anything gets into Claude.
+`-Rtl`, `-FixBrowserFingerprint` and `-ClaudeCodeHebrew` take `on` or `off`; `-ForceEnglishLocale` also takes `en-GB` / `en-US`; `-HebrewUi` takes `auto`, `menu` or `off`; `-CustomFont none` turns the font off. Whatever you choose, applying the patch edits `app.asar` and re-signs `claude.exe` and `cowork-svc.exe`: that is how anything gets into Claude. The one exception is **F** on its own, which changes only Claude Code's settings.
 
 ---
 
@@ -212,11 +215,25 @@ Claude already ships a complete Hebrew translation of its interface, made by Ant
 
 It works with or without the other features. If **C** (window layout left-to-right) is on, the Hebrew interface still works, but you may prefer to turn C off so the window frame follows the Hebrew layout.
 
+## 💻 Optional: Claude Code answers in Hebrew
+
+Claude Code (the **Code** tab in Claude Desktop, or `claude` in a terminal) tends to slip into English: it reads a lot of English tool output, and its progress lines and answers follow. Option **F** (or `-ClaudeCodeHebrew on`) sets it up to write to you in Hebrew, from the first line of a session to the last:
+
+- **Hooks** (a PowerShell script, no Python needed) remind Claude at the start of every session, after a context compaction, with every message and while it works, and quote back a progress line that came out in English. A final answer written in English is sent back once to be rewritten in Hebrew.
+- **Instructions:** a `hebrew` output style and a language section in `CLAUDE.md`: what is written in Hebrew, and what stays as it is (code, commands, file names and identifiers).
+
+Good to know:
+
+- **Where it goes:** your Claude Code folder, `%USERPROFILE%\.claude`: `hooks\claude-rtl-hebrew.ps1`, `output-styles\claude-rtl-hebrew.md`, four hook entries in `settings.json` (plus `"language"` and `"outputStyle"` when you have not set them) and a marked section in `CLAUDE.md`. Nothing in Claude Desktop changes, so when F is the only option on, Claude is not even closed.
+- **Your settings stay yours:** your own hooks, settings and `CLAUDE.md` text are kept, and a value you set is never replaced. If you already have Hebrew hooks, a `hebrew` output style or a language section of your own, that part is skipped. The first change to `settings.json` keeps a copy of it as `settings.json.before-claude-rtl`.
+- **Takes effect** in new Claude Code sessions. Each hook run takes under a second.
+- **Turning it off:** **F** in the menu (or `-ClaudeCodeHebrew off`), then apply; removing the patch (**2**) also takes it away. Only what the patch added is removed.
+
 ---
 
 ## 🗑️ Uninstall
 
-Run the script and choose **2** (remove the patch). This restores all original files from backup and removes the self-signed certificate from your Windows certificate store. If you enabled the auto-updater, choose **4** again to switch it off.
+Run the script and choose **2** (remove the patch). This restores all original files from backup and removes the self-signed certificate from your Windows certificate store. If you enabled the auto-updater, choose **4** again to switch it off. Removing the patch also removes the Claude Code in Hebrew setup (F), if it was on.
 
 ---
 

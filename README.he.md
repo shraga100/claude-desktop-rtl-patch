@@ -34,6 +34,7 @@
 - **מטפל בקוד, בנוסחאות מתמטיות ובטבלאות** — בלוקי קוד ונוסחאות LaTeX (`$x^2$`, `$$…$$`) נשארים משמאל לימין בתוך עברית, וטבלאות עבריות נקראות מימין לשמאל.
 - **מתקן את ממשק החלון שנשבר במערכות בכיווניות RTL** (פירוט בהערה למטה).
 - **אופציונלי: ממשק Claude בעברית.** פותח את התרגום העברי הרשמי של Anthropic לתפריטים ולהגדרות, שקיים ב-Claude אבל מוסתר ([פרטים](#-אופציונלי-ממשק-claude-בעברית)).
+- **אופציונלי: Claude Code עונה בעברית.** הוקים והוראות שגורמים ל-Claude Code (לשונית Code, או `claude` בטרמינל) לכתוב לכם בעברית ([פרטים](#-אופציונלי-claude-code-עונה-בעברית)).
 - **מגבה כל קובץ שהוא משנה**, עם שחזור בלחיצה אחת וחזרה אוטומטית למצב הקודם אם משהו משתבש.
 - **נשאר מותקן גם אחרי עדכונים** (אופציונלי), דרך קיצור דרך בשולחן העבודה או רכיב עדכון אוטומטי שרץ ברקע.
 
@@ -84,6 +85,7 @@ irm https://raw.githubusercontent.com/shraga100/claude-desktop-rtl-patch/main/in
 | **C** | פריסת חלון משמאל לימין | OFF | מונעת מ-Claude 19 ואילך להפוך את הסרגל הצדדי ושורת הכותרת ב-Windows בעברית/ערבית ([פרטים](#️-שמירת-פריסה-משמאל-לימין-ב-windows-בעבריתערבית-אופציונלי)) |
 | **D** | תיקון fingerprint לדפדפן המובנה | OFF | עוזרת לאתרים בדפדפן המובנה של Claude לעבור בדיקות בוטים כמו Cloudflare ([פרטים](#-אופציונלי-תיקון-fingerprint-לדפדפן-המובנה)) |
 | **E** | ממשק בעברית (רשמי) | OFF | פותחת את התרגום העברי של Anthropic לתפריטים ולהגדרות של Claude ([פרטים](#-אופציונלי-ממשק-claude-בעברית)) |
+| **F** | Claude Code עונה בעברית | OFF | גורמת ל-Claude Code (לשונית Code, טרמינל) לכתוב לכם בעברית; לא נוגעת ב-Claude Desktop ([פרטים](#-אופציונלי-claude-code-עונה-בעברית)) |
 
 **פעולות**
 
@@ -107,9 +109,10 @@ irm https://raw.githubusercontent.com/shraga100/claude-desktop-rtl-patch/main/in
 | רק תיקון ה-fingerprint לדפדפן | `.\patch.ps1 -Rtl off -FixBrowserFingerprint on` |
 | רק פונט מותאם | `.\patch.ps1 -Rtl off -CustomFont "Heebo" -CustomFontScope hebrew` |
 | ממשק Claude בעברית, יחד עם כיוון הטקסט | `.\patch.ps1 -HebrewUi auto` |
-| הכל | `.\patch.ps1 -CustomFont "Heebo" -CustomFontScope hebrew -ForceEnglishLocale on -FixBrowserFingerprint on -HebrewUi auto` |
+| רק Claude Code בעברית (בלי לגעת ב-Claude Desktop) | `.\patch.ps1 -Rtl off -ClaudeCodeHebrew on` |
+| הכל | `.\patch.ps1 -CustomFont "Heebo" -CustomFontScope hebrew -ForceEnglishLocale on -FixBrowserFingerprint on -HebrewUi auto -ClaudeCodeHebrew on` |
 
-`-Rtl` ו-`-FixBrowserFingerprint` מקבלים `on` או `off`; `-ForceEnglishLocale` מקבל גם `en-GB` / `en-US`; `-HebrewUi` מקבל `auto`, `menu` או `off`; `-CustomFont none` מכבה את הפונט. בכל בחירה, החלת הפאצ' משנה את `app.asar` וחותמת מחדש את `claude.exe` ואת `cowork-svc.exe`: רק כך אפשר להכניס משהו ל-Claude.
+`-Rtl`, `-FixBrowserFingerprint` ו-`-ClaudeCodeHebrew` מקבלים `on` או `off`; `-ForceEnglishLocale` מקבל גם `en-GB` / `en-US`; `-HebrewUi` מקבל `auto`, `menu` או `off`; `-CustomFont none` מכבה את הפונט. בכל בחירה, החלת הפאצ' משנה את `app.asar` וחותמת מחדש את `claude.exe` ואת `cowork-svc.exe`: רק כך אפשר להכניס משהו ל-Claude. היוצא מן הכלל הוא **F** לבדה, שמשנה רק את ההגדרות של Claude Code.
 
 ---
 
@@ -212,11 +215,25 @@ irm https://raw.githubusercontent.com/shraga100/claude-desktop-rtl-patch/main/in
 
 האפשרות עובדת עם התכונות האחרות או בלעדיהן. אם **C** (פריסת חלון משמאל לימין) מופעלת, הממשק העברי עדיין עובד, אבל אולי תעדיפו לכבות את C כדי שמסגרת החלון תתאים לפריסה העברית.
 
+## 💻 אופציונלי: Claude Code עונה בעברית
+
+Claude Code (לשונית **Code** ב-Claude Desktop, או `claude` בטרמינל) נוטה לגלוש לאנגלית: הוא קורא הרבה פלט באנגלית מהכלים, ושורות ההתקדמות והתשובות שלו נגררות אחריו. אפשרות **F** (או `-ClaudeCodeHebrew on`) מגדירה אותו לכתוב לכם בעברית, מהשורה הראשונה של הסשן ועד האחרונה:
+
+- **הוקים** (סקריפט PowerShell, בלי צורך ב-Python) מזכירים ל-Claude לכתוב בעברית בתחילת כל סשן, אחרי דחיסת הקשר, בכל הודעה ותוך כדי עבודה, ומצטטים לו שורת התקדמות שיצאה באנגלית. תשובה סופית שנכתבה באנגלית נשלחת אליו פעם אחת לכתיבה מחדש בעברית.
+- **הוראות:** סגנון פלט `hebrew` וסעיף שפה ב-`CLAUDE.md`: מה נכתב בעברית, ומה נשאר כמו שהוא (קוד, פקודות, שמות קבצים ומזהים).
+
+כדאי לדעת:
+
+- **לאן זה נכנס:** לתיקיית Claude Code שלכם, `%USERPROFILE%\.claude`: `hooks\claude-rtl-hebrew.ps1`, `output-styles\claude-rtl-hebrew.md`, ארבע רשומות הוקים ב-`settings.json` (ובנוסף `"language"` ו-`"outputStyle"` אם לא הגדרתם אותם) וסעיף מסומן ב-`CLAUDE.md`. שום דבר ב-Claude Desktop לא משתנה, ולכן כש-F היא האפשרות היחידה שמופעלת, Claude אפילו לא נסגר.
+- **ההגדרות שלכם נשארות שלכם:** ההוקים, ההגדרות והטקסט שלכם ב-`CLAUDE.md` נשמרים, וערך שהגדרתם לא מוחלף לעולם. אם כבר יש לכם הוקים לעברית, סגנון פלט בשם `hebrew` או סעיף שפה משלכם, החלק הזה מדולג. בשינוי הראשון של `settings.json` נשמר עותק שלו בשם `settings.json.before-claude-rtl`.
+- **נכנס לתוקף** בסשנים חדשים של Claude Code. כל ריצה של ההוק לוקחת פחות משנייה.
+- **כיבוי:** **F** בתפריט (או `-ClaudeCodeHebrew off`), ואז החלה; גם הסרת הפאצ' (**2**) מסירה אותו. רק מה שהפאצ' הוסיף מוסר.
+
 ---
 
 ## 🗑️ הסרה
 
-הריצו את הסקריפט ובחרו **2** (הסרת הפאצ'). הפעולה משחזרת את כל הקבצים המקוריים מהגיבוי ומסירה את התעודה החתומה-עצמית ממאגר התעודות של Windows. אם הפעלתם את העדכון האוטומטי, בחרו שוב **4** כדי לכבות אותו.
+הריצו את הסקריפט ובחרו **2** (הסרת הפאצ'). הפעולה משחזרת את כל הקבצים המקוריים מהגיבוי ומסירה את התעודה החתומה-עצמית ממאגר התעודות של Windows. אם הפעלתם את העדכון האוטומטי, בחרו שוב **4** כדי לכבות אותו. הסרת הפאצ' מסירה גם את הגדרות Claude Code בעברית (F), אם הן הופעלו.
 
 ---
 

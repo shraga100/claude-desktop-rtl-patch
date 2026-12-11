@@ -19,7 +19,9 @@ param(
     [Alias('RtlText')]
     [string]$Rtl,
     [Alias('Hebrew')]
-    [string]$HebrewUi
+    [string]$HebrewUi,
+    [Alias('CodeHebrew')]
+    [string]$ClaudeCodeHebrew
 )
 
 # Env-var fallback for `irm | iex` invocations where param binding is not possible.
@@ -31,6 +33,7 @@ if (-not $FixBrowserFingerprint -and $env:CLAUDE_RTL_BROWSER_FP) { $FixBrowserFi
 if (-not $ForceEnglishLocale -and $env:CLAUDE_RTL_FORCE_EN_LOCALE) { $ForceEnglishLocale = $env:CLAUDE_RTL_FORCE_EN_LOCALE }
 if (-not $Rtl -and $env:CLAUDE_RTL_TEXT) { $Rtl = $env:CLAUDE_RTL_TEXT }
 if (-not $HebrewUi -and $env:CLAUDE_RTL_HEBREW_UI) { $HebrewUi = $env:CLAUDE_RTL_HEBREW_UI }
+if (-not $ClaudeCodeHebrew -and $env:CLAUDE_RTL_CLAUDE_CODE_HEBREW) { $ClaudeCodeHebrew = $env:CLAUDE_RTL_CLAUDE_CODE_HEBREW }
 
 # Passed as a PARAMETER, not an env var: env vars don't survive the UAC elevation
 # boundary. Mirror it into the env var the rest of the script reads.
@@ -48,7 +51,7 @@ if (-not $IsAdmin) {
     # boundary), so stage them in HKCU -- shared with the elevated same-user child,
     # which consumes and deletes them. HKCU is standard-user-writable, so the staged
     # values are treated as UNTRUSTED and sanitized before they touch the payload.
-    if ($CustomFont -or $CustomFontScope -or $FixBrowserFingerprint -or $ForceEnglishLocale -or $Rtl -or $HebrewUi) {
+    if ($CustomFont -or $CustomFontScope -or $FixBrowserFingerprint -or $ForceEnglishLocale -or $Rtl -or $HebrewUi -or $ClaudeCodeHebrew) {
         try {
             New-Item -Path 'HKCU:\Software\ClaudeRtlPatch' -Force | Out-Null
             if ($CustomFont)      { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'CustomFontPending' -Value $CustomFont }
@@ -57,6 +60,7 @@ if (-not $IsAdmin) {
             if ($ForceEnglishLocale) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'ForceEnLocalePending' -Value $ForceEnglishLocale }
             if ($Rtl) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'RtlPending' -Value $Rtl }
             if ($HebrewUi) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'HebrewUiPending' -Value $HebrewUi }
+            if ($ClaudeCodeHebrew) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'ClaudeCodeHebrewPending' -Value $ClaudeCodeHebrew }
         } catch {
             Write-Host "Could not stage -CustomFont for the elevated run: $($_.Exception.Message)" -ForegroundColor Yellow
         }
@@ -2203,6 +2207,364 @@ $BROWSER_FP_MAIN_CODE = @'
 // --- CLAUDE BROWSER FP MAIN END ---
 '@
 
+# OPTIONAL CLAUDE CODE IN HEBREW
+# Installs/removes the Hebrew hooks, output style and CLAUDE.md rules in the
+# user's Claude Code config folder. Source: src/claude-code-hebrew.cjs, spliced
+# in by tools/build-payload.ps1; run with node.exe from the admin-only state dir.
+$CLAUDE_CODE_HEBREW_HELPER = @'
+// --- CLAUDE CODE HEBREW HELPER START ---
+'use strict';
+// Optional "Claude Code in Hebrew" (patch.ps1 -ClaudeCodeHebrew, menu option F).
+// Installs into / removes from a Claude Code config folder (normally ~\.claude):
+//   hooks\claude-rtl-hebrew.ps1          the hook script (PowerShell, no Python)
+//   settings.json                        four hook entries running it, plus
+//                                        "language" / "outputStyle" when not set
+//   output-styles\claude-rtl-hebrew.md   the "hebrew" output style
+//   CLAUDE.md                            a marked section with the language rules
+// Everything it adds is recognizable (the hook file name, the CLAUDE.md markers)
+// or recorded in a manifest kept in the patch's admin-only state folder, so
+// "remove" takes away exactly that and nothing the user wrote.
+// It never takes over an existing setup: other Hebrew hooks, another "hebrew"
+// output style or an existing language section in CLAUDE.md are left in place
+// and reported, and values the user already set are never changed.
+// KEEP THIS FILE ASCII-ONLY: it is embedded in patch.ps1.
+
+const fs = require('fs');
+const path = require('path');
+
+const HOOK_FILE = 'claude-rtl-hebrew.ps1';
+const STYLE_FILE = 'claude-rtl-hebrew.md';
+const STYLE_NAME = 'hebrew';
+const LANGUAGE = 'hebrew';
+const MD_START = '<!-- claude-rtl-patch:hebrew START. Managed by the Claude RTL patch (option F); changes here are replaced. -->';
+const MD_END = '<!-- claude-rtl-patch:hebrew END -->';
+// [event, mode argument, matcher]
+const EVENTS = [
+    ['SessionStart', 'session', 'startup|resume|compact|clear'],
+    ['UserPromptSubmit', 'prompt', null],
+    ['PostToolUse', 'post', null],
+    ['Stop', 'stop', null]
+];
+// A heading "# <language>" in Hebrew: someone already wrote language rules.
+const LANGUAGE_HEADING = /^#{1,6}[ \t]*\u05e9\u05e4\u05d4[ \t]*$/m;
+
+function isLink(p) {
+    try { return fs.lstatSync(p).isSymbolicLink(); } catch (_) { return false; }
+}
+
+// The elevated patcher writes into a folder the user can change, so it refuses
+// to follow a link (symlink or junction) anywhere on the way to a file it writes.
+function assertNoLinks(paths) {
+    for (const p of paths) {
+        if (isLink(p)) throw new Error('refusing to follow a link at ' + p);
+    }
+}
+
+function readText(p) {
+    try { return fs.readFileSync(p, 'utf8').replace(/^\ufeff/, ''); } catch (e) {
+        if (e.code === 'ENOENT') return null;
+        throw e;
+    }
+}
+
+function writeAtomic(p, text, bom) {
+    const tmp = p + '.claude-rtl-tmp';
+    fs.writeFileSync(tmp, (bom ? '\ufeff' : '') + text, 'utf8');
+    fs.renameSync(tmp, p);
+}
+
+function removeFile(p) {
+    try { fs.unlinkSync(p); return true; } catch (e) {
+        if (e.code === 'ENOENT') return false;
+        throw e;
+    }
+}
+
+function hookCommand(dir, mode) {
+    const file = path.join(dir, 'hooks', HOOK_FILE).replace(/\\/g, '/');
+    return 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + file + '" ' + mode;
+}
+
+function isOurs(hook) {
+    return !!(hook && typeof hook.command === 'string' && hook.command.indexOf(HOOK_FILE) !== -1);
+}
+
+// Commands of other hooks that look like a Hebrew-language setup of their own.
+function foreignHebrewHooks(settings) {
+    const found = [];
+    const hooks = settings && settings.hooks;
+    if (!hooks || typeof hooks !== 'object') return found;
+    for (const event of Object.keys(hooks)) {
+        for (const group of Array.isArray(hooks[event]) ? hooks[event] : []) {
+            for (const h of (group && Array.isArray(group.hooks)) ? group.hooks : []) {
+                if (h && typeof h.command === 'string' && /hebrew/i.test(h.command) && !isOurs(h)) found.push(h.command);
+            }
+        }
+    }
+    return found;
+}
+
+// Removes our hook entries and the groups they leave empty; returns how many
+// were removed. prune also drops events (and "hooks") left empty; without it
+// they stay, so a re-install puts our entries back in the same place.
+function stripOurHooks(settings, prune) {
+    let removed = 0;
+    const hooks = settings.hooks;
+    if (!hooks || typeof hooks !== 'object') return 0;
+    for (const event of Object.keys(hooks)) {
+        if (!Array.isArray(hooks[event])) continue;
+        const kept = [];
+        for (const group of hooks[event]) {
+            if (group && Array.isArray(group.hooks)) {
+                const rest = group.hooks.filter(h => !isOurs(h));
+                removed += group.hooks.length - rest.length;
+                if (rest.length === 0 && group.hooks.length > 0) continue;
+                group.hooks = rest;
+            }
+            kept.push(group);
+        }
+        if (kept.length || !prune) hooks[event] = kept; else delete hooks[event];
+    }
+    if (prune && Object.keys(hooks).length === 0) delete settings.hooks;
+    return removed;
+}
+
+function addOurHooks(settings, dir) {
+    if (!settings.hooks || typeof settings.hooks !== 'object' || Array.isArray(settings.hooks)) settings.hooks = {};
+    for (const [event, mode, matcher] of EVENTS) {
+        const group = {};
+        if (matcher) group.matcher = matcher;
+        group.hooks = [{ type: 'command', command: hookCommand(dir, mode), timeout: 15 }];
+        if (!Array.isArray(settings.hooks[event])) settings.hooks[event] = [];
+        settings.hooks[event].push(group);
+    }
+}
+
+function detectIndent(text) {
+    const m = /\n([ \t]+)"/.exec(text || '');
+    return m ? m[1] : 2;
+}
+
+// Another output style file (not ours) that declares the name "hebrew".
+function foreignStyle(stylesDir) {
+    let names;
+    try { names = fs.readdirSync(stylesDir); } catch (_) { return null; }
+    for (const n of names) {
+        if (n === STYLE_FILE || !/\.md$/i.test(n)) continue;
+        const text = readText(path.join(stylesDir, n)) || '';
+        const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+        if (fm && /^name:[ \t]*["']?hebrew["']?[ \t]*$/im.test(fm[1])) return n;
+    }
+    return null;
+}
+
+function stripSection(text) {
+    const a = text.indexOf(MD_START);
+    if (a === -1) return null;
+    const b = text.indexOf(MD_END, a);
+    if (b === -1) return null;
+    const before = text.slice(0, a).replace(/(\r?\n)+$/, '');
+    const after = text.slice(b + MD_END.length).replace(/^(\r?\n)+/, '');
+    if (!before) return after;
+    if (!after) return before + (/\r\n/.test(text) ? '\r\n' : '\n');
+    return before + (/\r\n/.test(text) ? '\r\n\r\n' : '\n\n') + after;
+}
+
+function loadManifest(file) {
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (_) { return {}; }
+}
+
+function saveManifest(file, all) {
+    fs.writeFileSync(file, JSON.stringify(all, null, 2) + '\n', 'utf8');
+}
+
+function paths(dir) {
+    return {
+        dir,
+        hooksDir: path.join(dir, 'hooks'),
+        hookFile: path.join(dir, 'hooks', HOOK_FILE),
+        stylesDir: path.join(dir, 'output-styles'),
+        styleFile: path.join(dir, 'output-styles', STYLE_FILE),
+        settings: path.join(dir, 'settings.json'),
+        claudeMd: path.join(dir, 'CLAUDE.md')
+    };
+}
+
+function install(dir, files, manifestFile) {
+    const p = paths(path.resolve(dir));
+    const report = { action: 'install', dir: p.dir, hooks: '', outputStyle: '', claudeMd: '', language: '', outputStyleSetting: '', notes: [] };
+    assertNoLinks([p.dir, p.hooksDir, p.hookFile, p.stylesDir, p.styleFile, p.settings, p.claudeMd]);
+
+    // Read and validate everything before writing anything.
+    const settingsText = readText(p.settings);
+    let settings = {};
+    if (settingsText !== null && settingsText.trim()) {
+        try { settings = JSON.parse(settingsText); } catch (e) {
+            throw new Error(p.settings + ' is not valid JSON (' + e.message + '); fix it and apply again');
+        }
+        if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error(p.settings + ' is not a JSON object');
+    }
+    const mdText = readText(p.claudeMd);
+    const all = loadManifest(manifestFile);
+    const key = p.dir.toLowerCase();
+    const mine = Object.assign({ language: false, outputStyle: false, createdClaudeMd: false, createdSettings: false }, all[key] || {});
+
+    fs.mkdirSync(p.dir, { recursive: true });
+    fs.mkdirSync(p.hooksDir, { recursive: true });
+    fs.mkdirSync(p.stylesDir, { recursive: true });
+    assertNoLinks([p.hooksDir, p.stylesDir]);
+
+    // Hook script (BOM: Windows PowerShell reads a BOM-less script in the ANSI code page).
+    writeAtomic(p.hookFile, files.hook, true);
+
+    // settings.json
+    const original = JSON.stringify(settings);
+    stripOurHooks(settings, false);
+    const foreign = foreignHebrewHooks(settings);
+    if (foreign.length) {
+        stripOurHooks(settings, true);   // drop events our old entries left empty
+        report.hooks = 'skipped';
+        report.notes.push('Hebrew hooks of your own are already set (' + foreign[0] + '); not adding a second set.');
+    } else {
+        addOurHooks(settings, p.dir);
+        report.hooks = 'installed';
+    }
+    if (settings.language === undefined) { settings.language = LANGUAGE; mine.language = true; report.language = 'set'; }
+    else report.language = settings.language === LANGUAGE ? 'already' : 'kept';
+    if (settings.outputStyle === undefined) { settings.outputStyle = STYLE_NAME; mine.outputStyle = true; report.outputStyleSetting = 'set'; }
+    else report.outputStyleSetting = settings.outputStyle === STYLE_NAME ? 'already' : 'kept';
+    if (JSON.stringify(settings) !== original) {
+        const backup = p.settings + '.before-claude-rtl';
+        if (settingsText !== null && !fs.existsSync(backup)) fs.writeFileSync(backup, settingsText, 'utf8');
+        if (settingsText === null) mine.createdSettings = true;
+        writeAtomic(p.settings, JSON.stringify(settings, null, detectIndent(settingsText)) + '\n', false);
+    }
+
+    // Output style
+    const otherStyle = foreignStyle(p.stylesDir);
+    if (otherStyle) {
+        removeFile(p.styleFile);
+        report.outputStyle = 'skipped';
+        report.notes.push('An output style named "hebrew" already exists (' + otherStyle + '); using it.');
+    } else {
+        writeAtomic(p.styleFile, files.outputStyle, false);
+        report.outputStyle = 'installed';
+    }
+
+    // CLAUDE.md
+    const crlf = mdText !== null && /\r\n/.test(mdText);
+    const block = (MD_START + '\n' + files.claudeMd.replace(/\s+$/, '') + '\n' + MD_END + '\n');
+    const blockEol = crlf ? block.replace(/\n/g, '\r\n') : block;
+    const stripped = mdText === null ? null : stripSection(mdText);
+    if (stripped !== null) {
+        const nl = crlf ? '\r\n' : '\n';
+        writeAtomic(p.claudeMd, (stripped.replace(/(\r?\n)+$/, '') ? stripped.replace(/(\r?\n)+$/, '') + nl + nl : '') + blockEol, false);
+        report.claudeMd = 'updated';
+    } else if (mdText !== null && LANGUAGE_HEADING.test(mdText)) {
+        report.claudeMd = 'skipped';
+        report.notes.push('CLAUDE.md already has a language section; left as is.');
+    } else if (mdText === null || !mdText.trim()) {
+        writeAtomic(p.claudeMd, blockEol, false);
+        if (mdText === null) mine.createdClaudeMd = true;
+        report.claudeMd = 'installed';
+    } else {
+        const nl = crlf ? '\r\n' : '\n';
+        writeAtomic(p.claudeMd, mdText.replace(/(\r?\n)+$/, '') + nl + nl + blockEol, false);
+        report.claudeMd = 'installed';
+    }
+
+    all[key] = mine;
+    saveManifest(manifestFile, all);
+    return report;
+}
+
+function remove(dir, manifestFile) {
+    const p = paths(path.resolve(dir));
+    const report = { action: 'remove', dir: p.dir, hooks: '', outputStyle: '', claudeMd: '', language: '', outputStyleSetting: '', notes: [] };
+    if (!fs.existsSync(p.dir)) { report.hooks = report.outputStyle = report.claudeMd = 'absent'; return report; }
+    assertNoLinks([p.dir, p.hooksDir, p.hookFile, p.stylesDir, p.styleFile, p.settings, p.claudeMd]);
+    const all = loadManifest(manifestFile);
+    const key = p.dir.toLowerCase();
+    const mine = all[key] || {};
+
+    const settingsText = readText(p.settings);
+    if (settingsText !== null && settingsText.trim()) {
+        let settings = null;
+        try { settings = JSON.parse(settingsText); } catch (e) {
+            report.notes.push(p.settings + ' is not valid JSON; its hook entries were left in place.');
+        }
+        if (settings && typeof settings === 'object' && !Array.isArray(settings)) {
+            const n = stripOurHooks(settings, true);
+            report.hooks = n ? 'removed' : 'absent';
+            if (mine.language && settings.language === LANGUAGE) { delete settings.language; report.language = 'removed'; }
+            if (mine.outputStyle && settings.outputStyle === STYLE_NAME) { delete settings.outputStyle; report.outputStyleSetting = 'removed'; }
+            if (mine.createdSettings && Object.keys(settings).length === 0) removeFile(p.settings);
+            else if (JSON.stringify(settings) !== JSON.stringify(JSON.parse(settingsText))) {
+                writeAtomic(p.settings, JSON.stringify(settings, null, detectIndent(settingsText)) + '\n', false);
+            }
+        }
+    } else {
+        report.hooks = 'absent';
+    }
+
+    removeFile(p.hookFile);
+    report.outputStyle = removeFile(p.styleFile) ? 'removed' : 'absent';
+
+    const mdText = readText(p.claudeMd);
+    const stripped = mdText === null ? null : stripSection(mdText);
+    if (stripped === null) {
+        report.claudeMd = 'absent';
+    } else if (!stripped.trim() && mine.createdClaudeMd) {
+        removeFile(p.claudeMd);
+        report.claudeMd = 'removed';
+    } else {
+        writeAtomic(p.claudeMd, stripped, false);
+        report.claudeMd = 'removed';
+    }
+
+    delete all[key];
+    saveManifest(manifestFile, all);
+    return report;
+}
+
+function asciiJson(value) {
+    return JSON.stringify(value).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
+module.exports = { install, remove, hookCommand, foreignHebrewHooks, stripOurHooks, stripSection, MD_START, MD_END, HOOK_FILE, STYLE_FILE };
+
+if (require.main === module) {
+    // Usage: node claude-code-hebrew.cjs install <claudeDir> <files.json> <manifest.json>
+    //        node claude-code-hebrew.cjs remove  <claudeDir> <manifest.json>
+    const [action, dir, a, b] = process.argv.slice(2);
+    try {
+        let report;
+        if (action === 'install' && dir && a && b) report = install(dir, JSON.parse(fs.readFileSync(a, 'utf8')), b);
+        else if (action === 'remove' && dir && a) report = remove(dir, a);
+        else throw new Error('usage: claude-code-hebrew.cjs install <dir> <files.json> <manifest.json> | remove <dir> <manifest.json>');
+        report.ok = true;
+        process.stdout.write(asciiJson(report) + '\n');
+    } catch (e) {
+        process.stdout.write(asciiJson({ ok: false, error: String(e && e.message || e) }) + '\n');
+        process.exitCode = 1;
+    }
+}
+// --- CLAUDE CODE HEBREW HELPER END ---
+'@
+
+# The files it installs, as ASCII-escaped JSON (hook script, output style,
+# CLAUDE.md section). Sources: src/claude-code-hebrew/*, spliced in by
+# tools/build-payload.ps1.
+$CLAUDE_CODE_HEBREW_FILES = @'
+// --- CLAUDE CODE HEBREW FILES START ---
+{
+ "hook": "# claude-rtl-hebrew.ps1 -- Claude Code hook that keeps the text Claude shows the\n# user in Hebrew (installed by the Claude RTL patch, option F / -ClaudeCodeHebrew).\n#\n# One script for four hook events; the first argument says which:\n#   session  SessionStart      the Hebrew reminder (after a compaction, also a note\n#                              that the summary being English changes nothing)\n#   prompt   UserPromptSubmit  the reminder (plus a note when the message itself is\n#                              mostly English: a pasted text or another session's brief)\n#   post     PostToolUse       a warning quoting the last line Claude wrote if it was\n#                              English, otherwise a short reminder every 4th tool call\n#   stop     Stop              blocks a final answer written mostly in English and\n#                              asks for it again in Hebrew (once per turn, never a loop)\n#\n# Reads the hook input (JSON) from stdin as UTF-8 and writes ASCII-only JSON, so the\n# console code page never matters. Never fails loudly: any error means no output.\nparam([string]$Mode = 'stop')\n\n$ErrorActionPreference = 'Stop'\n\n$MinLatin      = 25    # fewer Latin letters than this = not worth checking\n$MaxLatinShare = 0.5   # Latin share of all letters above which the text counts as English\n$RemindEvery   = 4     # post: the routine reminder goes out on every Nth tool call\n$TailBytes     = 400000\n\n$Reminder = '\u05d7\u05d5\u05d1\u05d4 \u05dc\u05db\u05ea\u05d5\u05d1 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d0\u05ea \u05db\u05dc \u05d4\u05d8\u05e7\u05e1\u05d8 \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e8\u05d5\u05d0\u05d4: \u05d4\u05ea\u05e9\u05d5\u05d1\u05d5\u05ea, \u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea \u05d4\u05e7\u05e6\u05e8\u05d5\u05ea \u05d1\u05d9\u05df \u05d4\u05db\u05dc\u05d9\u05dd, ' +\n    '\u05ea\u05d9\u05d0\u05d5\u05e8\u05d9 \u05d4\u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05e9\u05de\u05d5\u05ea \u05e9\u05dc\u05d1\u05d9 \u05d4\u05de\u05e9\u05d9\u05de\u05d4, \u05ea\u05d9\u05d1\u05ea \u05d4\u05e1\u05d9\u05db\u05d5\u05dd \u05d5\u05d4\u05ea\u05e9\u05d5\u05d1\u05d4 \u05d4\u05e1\u05d5\u05e4\u05d9\u05ea \u2014 \u05de\u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4 \u05d5\u05e2\u05d3 \u05d4\u05d0\u05d7\u05e8\u05d5\u05e0\u05d4, ' +\n    '\u05d2\u05dd \u05db\u05e9\u05d4\u05e4\u05dc\u05d8 \u05e9\u05dc \u05d4\u05db\u05dc\u05d9\u05dd \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea. \u05e7\u05d5\u05d3, \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05d4\u05d5\u05d3\u05e2\u05d5\u05ea commit, \u05e9\u05de\u05d5\u05ea \u05e7\u05d1\u05e6\u05d9\u05dd \u05d5\u05de\u05d6\u05d4\u05d9\u05dd \u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05d1\u05e9\u05e4\u05ea \u05d4\u05de\u05e7\u05d5\u05e8.'\n# A conversation that opens in English tends to stay English, reminders or not.\n$EnglishPromptNote = '\u05e9\u05d9\u05dd \u05dc\u05d1: \u05d4\u05d4\u05d5\u05d3\u05e2\u05d4 \u05d4\u05d6\u05d5 \u05db\u05ea\u05d5\u05d1\u05d4 \u05d1\u05e8\u05d5\u05d1\u05d4 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05db\u05e0\u05e8\u05d0\u05d4 \u05d4\u05e0\u05d7\u05d9\u05d4 \u05e9\u05db\u05ea\u05d1 \u05e1\u05e9\u05df \u05d0\u05d7\u05e8 \u05d0\u05d5 \u05d8\u05e7\u05e1\u05d8 \u05de\u05d5\u05d3\u05d1\u05e7. ' +\n    '\u05d6\u05d5 \u05dc\u05d0 \u05e1\u05d9\u05d1\u05d4 \u05dc\u05e2\u05e0\u05d5\u05ea \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea: \u05db\u05d1\u05e8 \u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4 \u05e9\u05ea\u05db\u05ea\u05d5\u05d1, \u05d5\u05db\u05dc \u05e9\u05d5\u05e8\u05d4 \u05d0\u05d7\u05e8\u05d9\u05d4, \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea.'\n# The summary a compaction writes is English.\n$CompactNote = '\u05d4\u05e1\u05d9\u05db\u05d5\u05dd \u05e9\u05dc \u05d4\u05e9\u05d9\u05d7\u05d4 \u05e2\u05d3 \u05db\u05d4 \u05db\u05ea\u05d5\u05d1 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05db\u05d9 \u05db\u05da \u05e0\u05d5\u05e6\u05e8 \u05d1\u05d3\u05d7\u05d9\u05e1\u05d4. \u05d4\u05d5\u05d0 \u05dc\u05d0 \u05de\u05e9\u05e0\u05d4 \u05d0\u05ea \u05e9\u05e4\u05ea \u05d4\u05ea\u05e9\u05d5\u05d1\u05d5\u05ea: ' +\n    '\u05d4\u05de\u05e9\u05da \u05dc\u05db\u05ea\u05d5\u05d1 \u05dc\u05de\u05e9\u05ea\u05de\u05e9 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea.'\n$PostReminder = '\u05ea\u05d6\u05db\u05d5\u05e8\u05ea: \u05db\u05dc \u05d8\u05e7\u05e1\u05d8 \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e8\u05d5\u05d0\u05d4 (\u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea, \u05ea\u05d9\u05d0\u05d5\u05e8\u05d9 \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05ea\u05e9\u05d5\u05d1\u05d4 \u05e1\u05d5\u05e4\u05d9\u05ea) \u2014 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea.'\n\nfunction Get-CleanText([string]$Text) {\n    $t = [regex]::Replace($Text, '(?s)```.*?```', ' ')          # code blocks\n    $t = [regex]::Replace($t, '`[^`]*`', ' ')                    # inline code\n    $t = [regex]::Replace($t, '\\]\\([^)]*\\)', ']')                # link targets\n    $t = [regex]::Replace($t, 'https?://\\S+', ' ')               # URLs\n    $t = [regex]::Replace($t, '\\S*[/\\\\._:=#@$<>{}]\\S*', ' ')     # paths, files, identifiers\n    $t = [regex]::Replace($t, '\\b[A-Z0-9_]{2,}\\b', ' ')          # ALLCAPS / acronyms\n    return $t\n}\n\nfunction Test-English([string]$Text) {\n    if (-not $Text) { return $false }\n    $t = Get-CleanText $Text\n    $heb = [regex]::Matches($t, '[\u0590-\u05ff]').Count\n    $lat = [regex]::Matches($t, '[A-Za-z]').Count\n    return ($lat -ge $MinLatin -and ($lat / [Math]::Max(1, $heb + $lat)) -gt $MaxLatinShare)\n}\n\nfunction Test-RealUserMessage($Content) {\n    if ($Content -is [string]) { return $true }\n    foreach ($b in @($Content)) { if ($b -and $b.type -eq 'text') { return $true } }\n    return $false\n}\n\n# The last text Claude wrote in the current turn, read from the end of the\n# transcript only (fast on huge transcripts), walking backwards until the user's\n# last real message.\nfunction Get-LastAssistantText([string]$Path) {\n    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }\n    $fs = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')\n    try {\n        $start = [Math]::Max([long]0, $fs.Length - $TailBytes)\n        $null = $fs.Seek($start, 'Begin')\n        $buf = New-Object byte[] ($fs.Length - $start)\n        $read = 0\n        while ($read -lt $buf.Length) {\n            $n = $fs.Read($buf, $read, $buf.Length - $read)\n            if ($n -le 0) { break }\n            $read += $n\n        }\n    } finally { $fs.Dispose() }\n    $lines = [System.Text.Encoding]::UTF8.GetString($buf, 0, $read) -split \"`n\"\n    $first = if ($start -gt 0) { 1 } else { 0 }   # a cut first line is not JSON\n    for ($i = $lines.Count - 1; $i -ge $first; $i--) {\n        $line = $lines[$i]\n        if ($line -notmatch '\"type\"\\s*:\\s*\"(user|assistant)\"') { continue }\n        try { $row = $line | ConvertFrom-Json } catch { continue }\n        if (-not $row -or -not $row.message) { continue }\n        $content = $row.message.content\n        if ($row.type -eq 'user') {\n            if (Test-RealUserMessage $content) { return $null }\n        } elseif ($row.type -eq 'assistant' -and $content -isnot [string]) {\n            $texts = @($content | Where-Object { $_ -and $_.type -eq 'text' -and $_.text -and $_.text.Trim() })\n            if ($texts.Count -gt 0) { return $texts[-1].text }\n        }\n    }\n    return $null\n}\n\n# Tool calls per session, in a small file under %TEMP%. Returns the new count.\nfunction Step-Counter([string]$SessionId) {\n    $sid = [regex]::Replace(\"$SessionId\", '[^A-Za-z0-9_-]', '')\n    if ($sid.Length -gt 80) { $sid = $sid.Substring(0, 80) }\n    if (-not $sid) { $sid = 'default' }\n    $dir = Join-Path ([System.IO.Path]::GetTempPath()) 'claude-rtl-hebrew-hook'\n    $file = Join-Path $dir \"$sid.count\"\n    $n = 0\n    try { $n = [int]([System.IO.File]::ReadAllText($file).Trim()) } catch { $n = 0 }\n    $n++\n    try {\n        if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }\n        [System.IO.File]::WriteAllText($file, \"$n\")\n    } catch { }\n    return $n\n}\n\nfunction Get-FirstLine([string]$Text, [int]$Max) {\n    $line = ($Text.Trim() -split \"`r?`n\")[0]\n    if ($line.Length -gt $Max) { $line = $line.Substring(0, $Max) }\n    return $line\n}\n\n# ASCII-only JSON: every non-ASCII char as \\uXXXX, so the console code page\n# cannot garble the Hebrew on its way to Claude Code.\nfunction Write-AsciiJson($Object) {\n    $json = ConvertTo-Json -InputObject $Object -Depth 5 -Compress\n    $json = [regex]::Replace($json, '[^\\x00-\\x7F]', { param($m) '\\u{0:x4}' -f [int][char]$m.Value })\n    [Console]::Out.Write($json)\n}\n\nfunction Invoke-Hook {\n    $stdin = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), (New-Object System.Text.UTF8Encoding $false))\n    $raw = $stdin.ReadToEnd()\n    if (-not $raw.Trim()) { return }\n    $data = $raw | ConvertFrom-Json\n\n    switch ($Mode) {\n        { $_ -in 'prompt', 'session' } {\n            $msg = $Reminder\n            if ($Mode -eq 'prompt' -and $data.prompt -is [string] -and (Test-English $data.prompt)) {\n                $msg += ' ' + $EnglishPromptNote\n            } elseif ($Mode -eq 'session' -and $data.source -eq 'compact') {\n                $msg += ' ' + $CompactNote\n            }\n            $hookEvent = if ($Mode -eq 'prompt') { 'UserPromptSubmit' } else { 'SessionStart' }\n            Write-AsciiJson @{ hookSpecificOutput = @{ hookEventName = $hookEvent; additionalContext = $msg } }\n            return\n        }\n        'post' {\n            $last = $null\n            try { $last = Get-LastAssistantText $data.transcript_path } catch { $last = $null }\n            if ($last -and (Test-English $last)) {\n                $msg = '\u05d0\u05d6\u05d4\u05e8\u05d4: \u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05d0\u05d7\u05e8\u05d5\u05e0\u05d4 \u05e9\u05db\u05ea\u05d1\u05ea \u05dc\u05de\u05e9\u05ea\u05de\u05e9 \u05d9\u05e6\u05d0\u05d4 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea (\"' + (Get-FirstLine $last 80) +\n                    '\"). \u05de\u05e2\u05db\u05e9\u05d9\u05d5 \u05db\u05ea\u05d5\u05d1 \u05db\u05dc \u05d8\u05e7\u05e1\u05d8 \u05dc\u05de\u05e9\u05ea\u05de\u05e9 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d1\u05dc\u05d1\u05d3.'\n            } elseif ((Step-Counter $data.session_id) % $RemindEvery -eq 0) {\n                $msg = $PostReminder\n            } else {\n                return\n            }\n            Write-AsciiJson @{ hookSpecificOutput = @{ hookEventName = 'PostToolUse'; additionalContext = $msg } }\n            return\n        }\n        default {\n            # Stop: already blocked once in this turn -> let it end.\n            if ($data.stop_hook_active) { return }\n            # Only the final answer: lines from mid-turn were already shown and are\n            # handled by the post mode.\n            $final = $data.last_assistant_message\n            if (-not ($final -is [string] -and $final.Trim())) {\n                $final = $null\n                try { $final = Get-LastAssistantText $data.transcript_path } catch { $final = $null }\n            }\n            if (-not $final -or -not (Test-English $final)) { return }\n            $reason = '\u05d1\u05d3\u05d9\u05e7\u05ea \u05e9\u05e4\u05d4 \u05e0\u05db\u05e9\u05dc\u05d4: \u05d4\u05ea\u05e9\u05d5\u05d1\u05d4 \u05d4\u05e1\u05d5\u05e4\u05d9\u05ea \u05e9\u05db\u05ea\u05d1\u05ea \u05dc\u05de\u05e9\u05ea\u05de\u05e9 \u05d9\u05e6\u05d0\u05d4 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea (\"' + (Get-FirstLine $final 120) +\n                '\"). \u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05d3\u05d5\u05e8\u05e9 \u05e9\u05db\u05dc \u05d8\u05e7\u05e1\u05d8 \u05d2\u05dc\u05d5\u05d9 \u2014 \u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea \u05d5\u05ea\u05e9\u05d5\u05d1\u05d4 \u05e1\u05d5\u05e4\u05d9\u05ea \u2014 \u05d9\u05d4\u05d9\u05d4 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea. ' +\n                '\u05db\u05ea\u05d5\u05d1 \u05e2\u05db\u05e9\u05d9\u05d5 \u05d0\u05ea \u05d4\u05ea\u05e9\u05d5\u05d1\u05d4 \u05d4\u05e1\u05d5\u05e4\u05d9\u05ea \u05de\u05d7\u05d3\u05e9, \u05db\u05d5\u05dc\u05d4 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea (\u05e7\u05d5\u05d3, \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05e9\u05de\u05d5\u05ea \u05e7\u05d1\u05e6\u05d9\u05dd \u05d5\u05de\u05d6\u05d4\u05d9\u05dd \u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05db\u05de\u05d5 \u05e9\u05d4\u05dd), ' +\n                '\u05d1\u05dc\u05d9 \u05dc\u05d4\u05e8\u05d9\u05e5 \u05e9\u05d5\u05d1 \u05db\u05dc\u05d9\u05dd.'\n            Write-AsciiJson ([ordered]@{ decision = 'block'; reason = $reason })\n        }\n    }\n}\n\ntry { Invoke-Hook } catch { }\nexit 0\n",
+ "outputStyle": "---\nname: hebrew\ndescription: \u05db\u05dc \u05d4\u05d8\u05e7\u05e1\u05d8 \u05dc\u05de\u05e9\u05ea\u05de\u05e9 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea, \u05db\u05d5\u05dc\u05dc \u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea \u05d5\u05ea\u05d9\u05d0\u05d5\u05e8\u05d9 \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea\nkeep-coding-instructions: true\n---\n\n# \u05e9\u05e4\u05d4: \u05e2\u05d1\u05e8\u05d9\u05ea \u05d1\u05dc\u05d1\u05d3\n\n\u05db\u05dc \u05d4\u05d8\u05e7\u05e1\u05d8 \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e8\u05d5\u05d0\u05d4 \u05e0\u05db\u05ea\u05d1 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea, \u05de\u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4 \u05e9\u05dc \u05d4\u05ea\u05d5\u05e8 \u05d5\u05e2\u05d3 \u05d4\u05d0\u05d7\u05e8\u05d5\u05e0\u05d4:\n- \u05d4\u05ea\u05e9\u05d5\u05d1\u05d5\u05ea \u05d5\u05d4\u05ea\u05e9\u05d5\u05d1\u05d4 \u05d4\u05e1\u05d5\u05e4\u05d9\u05ea \u05d1\u05e1\u05d5\u05e3 \u05db\u05dc \u05ea\u05d5\u05e8.\n- \u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea \u05d4\u05e7\u05e6\u05e8\u05d5\u05ea \u05e9\u05e0\u05db\u05ea\u05d1\u05d5\u05ea \u05d1\u05d9\u05df \u05e7\u05e8\u05d9\u05d0\u05d5\u05ea \u05dc\u05db\u05dc\u05d9\u05dd \u2014 \u05d2\u05dd \u05d0\u05d7\u05e8\u05d9 \u05e4\u05dc\u05d8 \u05d0\u05e8\u05d5\u05da \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea \u05de\u05db\u05dc\u05d9, \u05de\u05e7\u05d5\u05d1\u05e5 \u05d0\u05d5 \u05de\u05d3\u05e3 \u05d0\u05d9\u05e0\u05d8\u05e8\u05e0\u05d8.\n- \u05d4\u05ea\u05d9\u05d0\u05d5\u05e8 \u05d4\u05e7\u05e6\u05e8 \u05e9\u05dc \u05db\u05dc \u05e4\u05e7\u05d5\u05d3\u05d4, \u05e9\u05de\u05d5\u05ea \u05e9\u05dc\u05d1\u05d9 \u05d4\u05de\u05e9\u05d9\u05de\u05d4, \u05ea\u05d9\u05d1\u05ea \u05d4\u05e1\u05d9\u05db\u05d5\u05dd, \u05d4\u05e9\u05d0\u05dc\u05d5\u05ea \u05d5\u05d4\u05db\u05e4\u05ea\u05d5\u05e8\u05d9\u05dd.\n\n\u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05d1\u05e9\u05e4\u05ea \u05d4\u05de\u05e7\u05d5\u05e8: \u05e7\u05d5\u05d3, \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05d4\u05d5\u05d3\u05e2\u05d5\u05ea commit, \u05e9\u05de\u05d5\u05ea \u05e7\u05d1\u05e6\u05d9\u05dd, \u05e0\u05ea\u05d9\u05d1\u05d9\u05dd \u05d5\u05de\u05d6\u05d4\u05d9\u05dd \u05d8\u05db\u05e0\u05d9\u05d9\u05dd.\n\n\u05dc\u05e4\u05e0\u05d9 \u05db\u05dc \u05e9\u05d5\u05e8\u05d4 \u05e9\u05d0\u05ea\u05d4 \u05db\u05d5\u05ea\u05d1 \u05dc\u05de\u05e9\u05ea\u05de\u05e9, \u05d1\u05d3\u05d5\u05e7 \u05e9\u05d4\u05d9\u05d0 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea. \u05e4\u05dc\u05d8 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea \u05de\u05d4\u05db\u05dc\u05d9\u05dd \u05d4\u05d5\u05d0 \u05dc\u05d0 \u05e1\u05d9\u05d1\u05d4 \u05dc\u05e2\u05d1\u05d5\u05e8 \u05dc\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea.\n",
+ "claudeMd": "# \u05e9\u05e4\u05d4\n\n\u05db\u05ea\u05d5\u05d1 \u05ea\u05de\u05d9\u05d3 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d0\u05ea \u05db\u05dc \u05de\u05d4 \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e8\u05d5\u05d0\u05d4:\n- \u05d4\u05ea\u05e9\u05d5\u05d1\u05d5\u05ea, \u05db\u05d5\u05dc\u05dc \u05d4\u05ea\u05e9\u05d5\u05d1\u05d4 \u05d4\u05e1\u05d5\u05e4\u05d9\u05ea \u05d1\u05e1\u05d5\u05e3 \u05db\u05dc \u05ea\u05d5\u05e8.\n- \u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea \u05d4\u05e7\u05e6\u05e8\u05d5\u05ea \u05e9\u05e0\u05db\u05ea\u05d1\u05d5\u05ea \u05d1\u05d9\u05df \u05e7\u05e8\u05d9\u05d0\u05d5\u05ea \u05dc\u05db\u05dc\u05d9\u05dd, \u05d1\u05d0\u05de\u05e6\u05e2 \u05d4\u05de\u05e9\u05d9\u05de\u05d4. \u05db\u05d0\u05df \u05d4\u05d2\u05dc\u05d9\u05e9\u05d4 \u05dc\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea\n  \u05d4\u05db\u05d9 \u05e0\u05e4\u05d5\u05e6\u05d4: \u05d4\u05df \u05e0\u05db\u05ea\u05d1\u05d5\u05ea \u05de\u05d9\u05d3 \u05d0\u05d7\u05e8\u05d9 \u05e4\u05dc\u05d8 \u05e9\u05dc \u05db\u05dc\u05d9\u05dd, \u05e7\u05d1\u05e6\u05d9\u05dd \u05d0\u05d5 \u05d3\u05e4\u05d9 \u05d0\u05d9\u05e0\u05d8\u05e8\u05e0\u05d8 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea. \u05e4\u05dc\u05d8 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea\n  \u05d4\u05d5\u05d0 \u05dc\u05d0 \u05e1\u05d9\u05d1\u05d4 \u05dc\u05db\u05ea\u05d5\u05d1 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea. \u05dc\u05e4\u05e0\u05d9 \u05db\u05dc \u05e9\u05d5\u05e8\u05d4 \u05db\u05d6\u05d5, \u05d5\u05d3\u05d0 \u05e9\u05d4\u05d9\u05d0 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea.\n- \u05e9\u05de\u05d5\u05ea \u05d4\u05e9\u05dc\u05d1\u05d9\u05dd \u05d1\u05e8\u05e9\u05d9\u05de\u05ea \u05d4\u05de\u05e9\u05d9\u05de\u05d5\u05ea.\n- \u05d4\u05ea\u05d9\u05d0\u05d5\u05e8 \u05d4\u05e7\u05e6\u05e8 \u05e9\u05de\u05d5\u05e6\u05d2 \u05dc\u05db\u05dc \u05e4\u05e7\u05d5\u05d3\u05d4 (\u05d4\u05e9\u05d3\u05d4 description).\n- \u05ea\u05d9\u05d1\u05ea \u05d4\u05e1\u05d9\u05db\u05d5\u05dd \u05d1\u05e1\u05d5\u05e3 \u05d4\u05ea\u05d5\u05e8: \u05d4\u05e1\u05d9\u05db\u05d5\u05dd, \u05d4\u05e9\u05d0\u05dc\u05d4 \u05d5\u05ea\u05d5\u05d5\u05d9\u05d5\u05ea \u05d4\u05db\u05e4\u05ea\u05d5\u05e8\u05d9\u05dd.\n- \u05db\u05dc \u05e9\u05d0\u05dc\u05d4 \u05d0\u05d5 \u05d7\u05dc\u05d5\u05df \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e2\u05d5\u05e0\u05d4 \u05e2\u05dc\u05d9\u05d5 \u05d1\u05dc\u05d7\u05d9\u05e6\u05d4 \u05e2\u05dc \u05d0\u05e4\u05e9\u05e8\u05d5\u05ea.\n\n\u05d6\u05d4 \u05ea\u05e7\u05e3 \u05dc\u05db\u05dc \u05d0\u05d5\u05e8\u05da \u05d4\u05e1\u05e9\u05df, \u05de\u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4 \u05e9\u05dc \u05db\u05dc \u05ea\u05d5\u05e8 \u05d5\u05e2\u05d3 \u05d4\u05d0\u05d7\u05e8\u05d5\u05e0\u05d4, \u05d2\u05dd \u05d1\u05e1\u05e9\u05e0\u05d9\u05dd \u05d0\u05e8\u05d5\u05db\u05d9\u05dd, \u05d0\u05d7\u05e8\u05d9\n\u05d3\u05d7\u05d9\u05e1\u05ea \u05d4\u05e7\u05e9\u05e8 \u05d5\u05d0\u05d7\u05e8\u05d9 \u05d7\u05d9\u05d3\u05d5\u05e9 \u05e1\u05e9\u05df \u05e9\u05e0\u05e7\u05d8\u05e2. \u05e7\u05d5\u05d3, \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05d4\u05d5\u05d3\u05e2\u05d5\u05ea commit, \u05e9\u05de\u05d5\u05ea \u05e7\u05d1\u05e6\u05d9\u05dd \u05d5\u05de\u05d6\u05d4\u05d9\u05dd \u05d8\u05db\u05e0\u05d9\u05d9\u05dd\n\u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05d1\u05e9\u05e4\u05ea \u05d4\u05de\u05e7\u05d5\u05e8.\n\n## \u05d4\u05e0\u05d7\u05d9\u05d5\u05ea \u05dc\u05e1\u05e9\u05e0\u05d9\u05dd \u05d7\u05d3\u05e9\u05d9\u05dd\n\n\u05db\u05e9\u05d0\u05ea\u05d4 \u05e4\u05d5\u05ea\u05d7 \u05e1\u05e9\u05df \u05d7\u05d3\u05e9 (start_session, hand_off_to_session) \u05d0\u05d5 \u05de\u05e2\u05d1\u05d9\u05e8 \u05de\u05e9\u05d9\u05de\u05d4 \u05dc\u05e1\u05e9\u05df \u05d0\u05d7\u05e8\n(SendMessage), \u05e4\u05ea\u05d7 \u05d0\u05ea \u05d4\u05d4\u05e0\u05d7\u05d9\u05d4 \u05d1\u05e9\u05d5\u05e8\u05d4 \u05d4\u05d6\u05d5, \u05dc\u05e4\u05e0\u05d9 \u05db\u05dc \u05d3\u05d1\u05e8 \u05d0\u05d7\u05e8:\n\n\u05db\u05ea\u05d5\u05d1 \u05db\u05dc \u05d8\u05e7\u05e1\u05d8 \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e8\u05d5\u05d0\u05d4 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea: \u05ea\u05e9\u05d5\u05d1\u05d5\u05ea, \u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea, \u05ea\u05d9\u05d0\u05d5\u05e8\u05d9 \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea \u05d5\u05e1\u05d9\u05db\u05d5\u05dd. \u05e7\u05d5\u05d3, \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea \u05d5\u05de\u05d6\u05d4\u05d9\u05dd \u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05d1\u05e9\u05e4\u05ea \u05d4\u05de\u05e7\u05d5\u05e8.\n\n\u05d4\u05d4\u05e0\u05d7\u05d9\u05d4 \u05d4\u05d9\u05d0 \u05d4\u05d4\u05d5\u05d3\u05e2\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4 \u05e9\u05d4\u05e1\u05e9\u05df \u05d4\u05d7\u05d3\u05e9 \u05e8\u05d5\u05d0\u05d4. \u05d0\u05dd \u05d4\u05d9\u05d0 \u05db\u05d5\u05dc\u05d4 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05d4\u05d5\u05d0 \u05db\u05d5\u05ea\u05d1 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea \u05db\u05d1\u05e8\n\u05de\u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4, \u05d5\u05de\u05de\u05e9\u05d9\u05da \u05db\u05da \u05d2\u05dd \u05de\u05d5\u05dc \u05ea\u05d6\u05db\u05d5\u05e8\u05d5\u05ea. \u05d0\u05ea \u05e9\u05d0\u05e8 \u05d4\u05d4\u05e0\u05d7\u05d9\u05d4 \u05de\u05d5\u05ea\u05e8 \u05dc\u05db\u05ea\u05d5\u05d1 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea.\n"
+}
+// --- CLAUDE CODE HEBREW FILES END ---
+'@
+
 # Direct ASAR patcher (source: src/asar-patch.cjs, spliced in by
 # tools/build-payload.ps1). Run with node.exe from the ACL-locked state dir: edits
 # only the injected JS entries and keeps app.asar.unpacked entries external.
@@ -3154,6 +3516,129 @@ function Set-HebrewUiMenu {
     if ($state -ne 'off' -and (Get-ForceEnLocaleConfig) -ne 'off') {
         Write-Warn "Option C (window layout left-to-right) is on. The Hebrew interface still works,"
         Write-Warn "but you may want C off so the window frame follows the Hebrew layout."
+    }
+}
+
+# OPTIONAL CLAUDE CODE IN HEBREW
+# -----------------------------------------------------------------------------
+# Keeps Claude Code (the Code tab, or claude in a terminal) writing to the user
+# in Hebrew: hooks, an output style and CLAUDE.md rules in the user's ~\.claude.
+# Nothing in Claude Desktop changes, so it is applied even when every other
+# option is off. Off by default. State: 'on' / 'off'.
+$script:ClaudeCodeHebrewFile = Join-Path $global:RtlStateDir 'claude-code-hebrew.txt'
+# What the helper added per config folder, so a removal takes away only that.
+$script:ClaudeCodeHebrewManifest = Join-Path $global:RtlStateDir 'claude-code-hebrew.json'
+
+function Get-ClaudeCodeHebrewConfig {
+    if (Test-Path $script:ClaudeCodeHebrewFile) {
+        try {
+            $state = ConvertTo-OnOff ([System.IO.File]::ReadAllText($script:ClaudeCodeHebrewFile))
+            if ($state) { return $state }
+        } catch { }
+    }
+    return 'off'
+}
+
+function Save-ClaudeCodeHebrewConfig([string]$state) {
+    if (-not (Test-Path $global:RtlStateDir)) { New-Item -ItemType Directory -Path $global:RtlStateDir -Force | Out-Null }
+    [System.IO.File]::WriteAllText($script:ClaudeCodeHebrewFile, $state, [System.Text.UTF8Encoding]::new($false))
+}
+
+function Resolve-ClaudeCodeHebrew {
+    $val = $script:ClaudeCodeHebrew
+    if (-not $val) {
+        try {
+            $val = (Get-ItemProperty -Path $script:CustomFontStageKey -Name 'ClaudeCodeHebrewPending' -ErrorAction Stop).ClaudeCodeHebrewPending
+        } catch { $val = $null }
+    }
+    Remove-ItemProperty -Path $script:CustomFontStageKey -Name 'ClaudeCodeHebrewPending' -ErrorAction SilentlyContinue
+
+    if ($val) {
+        $state = ConvertTo-OnOff $val
+        if ($state) {
+            Save-ClaudeCodeHebrewConfig $state
+            Write-Log "Claude Code in Hebrew set to '$state' and persisted for future re-patches."
+            return $state
+        }
+        Write-Warn "Ignoring -ClaudeCodeHebrew '$val': must be 'on' or 'off'."
+    }
+    return Get-ClaudeCodeHebrewConfig
+}
+
+# The Claude Code config folder of the person who uses Claude: <profile>\.claude.
+# The profile path comes from Windows, never from the (user-controlled)
+# environment; with a separate admin account (#34) it is the console user's.
+function Get-ClaudeCodeConfigDir {
+    $consoleUser = Get-MismatchedConsoleUser
+    $userHome = $null
+    try {
+        $sid = if ($consoleUser) {
+            (New-Object System.Security.Principal.NTAccount($consoleUser)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+        } else { [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+        $userHome = (Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" -ErrorAction Stop | Select-Object -First 1).LocalPath
+    } catch { $userHome = $null }
+    if (-not $userHome -and -not $consoleUser) { $userHome = [Environment]::GetFolderPath('UserProfile') }
+    if (-not $userHome -or -not (Test-Path -LiteralPath $userHome -PathType Container)) { return $null }
+    return (Join-Path $userHome '.claude')
+}
+
+# Installs ('on') or removes ('off') the setup. Best effort: never throws, so it
+# can neither stop nor roll back the rest of the patch. Returns $true if it ran.
+function Sync-ClaudeCodeHebrew([string]$State) {
+    $work = $null
+    try {
+        $dir = Get-ClaudeCodeConfigDir
+        if (-not $dir) { Write-Warn 'Claude Code in Hebrew: your user folder was not found; skipped.'; return $false }
+        if ($State -ne 'on') {
+            # Nothing to remove unless an earlier run installed something here.
+            $known = $false
+            try {
+                $m = [System.IO.File]::ReadAllText($script:ClaudeCodeHebrewManifest) | ConvertFrom-Json
+                $known = [bool]($m.PSObject.Properties.Name -contains $dir.ToLowerInvariant())
+            } catch { }
+            if (-not $known) { return $false }
+        }
+        $node = $script:NodeExe
+        if (-not $node) { $node = (Resolve-NodeExe).Path }
+        if (-not $node) { Write-Warn 'Claude Code in Hebrew: Node.js was not found; skipped.'; return $false }
+        if (-not (Protect-RtlStateDir)) { Write-Warn 'Claude Code in Hebrew: state dir not secured; skipped.'; return $false }
+
+        $work = Join-Path $global:RtlStateDir ('work-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $work -ErrorAction Stop | Out-Null
+        $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+        $helper = Join-Path $work 'claude-code-hebrew.cjs'
+        [System.IO.File]::WriteAllText($helper, $CLAUDE_CODE_HEBREW_HELPER, $utf8NoBom)
+        if ($State -eq 'on') {
+            # The JSON is everything between the first line (START marker) and the
+            # last (END marker); the markers are not spelled out here, since
+            # tools/build-payload.ps1 splices between them.
+            $lines = $CLAUDE_CODE_HEBREW_FILES -split "`r?`n"
+            $filesJson = Join-Path $work 'files.json'
+            [System.IO.File]::WriteAllText($filesJson, ($lines[1..($lines.Count - 2)] -join "`n"), $utf8NoBom)
+            $out = @(& $node $helper install $dir $filesJson $script:ClaudeCodeHebrewManifest)
+        } else {
+            $out = @(& $node $helper remove $dir $script:ClaudeCodeHebrewManifest)
+        }
+        $report = $null
+        try { $report = ($out | Select-Object -Last 1) | ConvertFrom-Json } catch { }
+        if (-not $report -or -not $report.ok) {
+            $why = if ($report -and $report.error) { $report.error } else { ($out -join ' ') }
+            Write-Warn "Claude Code in Hebrew: $why"
+            return $false
+        }
+        foreach ($n in @($report.notes)) { if ($n) { Write-Log "Claude Code in Hebrew: $n" } }
+        if ($State -eq 'on') {
+            Write-Success ("Claude Code in Hebrew set up in $dir (hooks: $($report.hooks), output style: " +
+                "$($report.outputStyle), CLAUDE.md: $($report.claudeMd)). New Claude Code sessions pick it up.")
+        } else {
+            Write-Success "Claude Code in Hebrew removed from $dir."
+        }
+        return $true
+    } catch {
+        Write-Warn "Claude Code in Hebrew: $($_.Exception.Message)"
+        return $false
+    } finally {
+        if ($work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 
@@ -4943,9 +5428,19 @@ function Install-PatchCore {
     $BrowserFpState = Resolve-BrowserFp
     $EnLocale       = Resolve-ForceEnLocale
     $HebrewUiState  = Resolve-HebrewUi
-    if ($RtlState -ne 'on' -and -not $FontCfg.Name -and $BrowserFpState -ne 'on' -and $EnLocale -eq 'off' -and $HebrewUiState -eq 'off') {
+    $CcHebrewState  = Resolve-ClaudeCodeHebrew
+    $DesktopOptions = $RtlState -eq 'on' -or $FontCfg.Name -or $BrowserFpState -eq 'on' -or $EnLocale -ne 'off' -or $HebrewUiState -ne 'off'
+    if (-not $DesktopOptions -and $CcHebrewState -ne 'on') {
         throw ("Nothing to apply: every option is off (RTL text, custom font, window layout, browser " +
-            "fingerprint, Hebrew interface). To return Claude to its original state, choose 'Remove the patch'. Nothing was changed.")
+            "fingerprint, Hebrew interface, Claude Code in Hebrew). To return Claude to its original state, choose 'Remove the patch'. Nothing was changed.")
+    }
+
+    # Claude Code in Hebrew lives in the user's profile, not in Claude Desktop:
+    # set up (or removed) here, without closing Claude.
+    $null = Sync-ClaudeCodeHebrew $CcHebrewState
+    if (-not $DesktopOptions) {
+        Write-Success 'Every Claude Desktop option is off, so Claude Desktop itself was left unchanged.'
+        return
     }
 
     Stop-ClaudeServices
@@ -5610,7 +6105,7 @@ function Restore-Patch {
     # re-install on next logon (#14). Skip on the in-patch rollback path.
     if (-not $IsRollback) {
         Uninstall-AutoUpdateTask
-        if (-not $Aborted) { Remove-BrowserFpPreload }
+        if (-not $Aborted) { Remove-BrowserFpPreload; $null = Sync-ClaudeCodeHebrew 'off' }
     }
 
     Start-ClaudeServices
@@ -5655,7 +6150,7 @@ function Get-MenuPatchStatus {
 
 function Get-MenuSettingsKey {
     $f = Get-CustomFontConfig
-    return "$(Get-RtlConfig)|$($f.Name)|$($f.Scope)|$(Get-ForceEnLocaleConfig)|$(Get-BrowserFpConfig)|$(Get-HebrewUiConfig)"
+    return "$(Get-RtlConfig)|$($f.Name)|$($f.Scope)|$(Get-ForceEnLocaleConfig)|$(Get-BrowserFpConfig)|$(Get-HebrewUiConfig)|$(Get-ClaudeCodeHebrewConfig)"
 }
 
 function Write-MenuSetting([string]$Key, [string]$Name, [string]$Value, [bool]$On, [string]$Hint) {
@@ -5680,6 +6175,7 @@ function Show-Menu {
         $en   = Get-ForceEnLocaleConfig
         $fp   = Get-BrowserFpConfig
         $heUi = Get-HebrewUiConfig
+        $ccHe = Get-ClaudeCodeHebrewConfig
         $auto = [bool](Get-ScheduledTask -TaskName $global:RtlTaskName -ErrorAction SilentlyContinue)
         $changed = (Get-MenuSettingsKey) -ne $baseline
 
@@ -5708,6 +6204,8 @@ function Show-Menu {
         $heVal = switch ($heUi) { 'auto' { 'ON (switch to Hebrew)' } 'menu' { 'ON (in language menu)' } default { 'OFF' } }
         Write-MenuSetting 'E' 'Hebrew interface (official)' $heVal ($heUi -ne 'off') `
             "Unlocks Anthropic's own Hebrew translation of Claude's menus and settings."
+        Write-MenuSetting 'F' 'Claude Code answers in Hebrew' $ccHe.ToUpperInvariant() ($ccHe -eq 'on') `
+            'Hooks and rules that keep Claude Code (Code tab, terminal) writing to you in Hebrew.'
         Write-Host ""
         Write-Host "  ACTIONS" -ForegroundColor DarkCyan
         Write-Host "    1  Apply the patch with these settings  (closes and reopens Claude)" -ForegroundColor Green
@@ -5727,6 +6225,7 @@ function Show-Menu {
             'C' { try { Set-ForceEnLocaleMenu } catch { Write-Host $_.Exception.Message -ForegroundColor Red; Wait-MenuEnter } }
             'D' { Save-BrowserFpConfig $(if ($fp -eq 'on') { 'off' } else { 'on' }) }
             'E' { try { Set-HebrewUiMenu } catch { Write-Host $_.Exception.Message -ForegroundColor Red; Wait-MenuEnter } }
+            'F' { Save-ClaudeCodeHebrewConfig $(if ($ccHe -eq 'on') { 'off' } else { 'on' }) }
             { $_ -in '1', '2' } {
                 Write-Host "`nThis closes Claude Desktop and its background service." -ForegroundColor Yellow
                 $confirm = Read-Host "Continue? (Y/n)"
@@ -5817,5 +6316,6 @@ if ($Auto) {
     $null = Resolve-BrowserFp
     $null = Resolve-ForceEnLocale
     $null = Resolve-HebrewUi
+    $null = Resolve-ClaudeCodeHebrew
     Show-Menu
 }

@@ -12,9 +12,13 @@
       5. Checks src/asar-patch.cjs (ASCII only, `node --check`, no here-string
          terminator) and splices it between the CLAUDE RTL ASAR HELPER START/END
          markers inside patch.ps1's $ASAR_HELPER_CODE here-string.
-      6. Does the same for the browser fingerprint preload/main payloads and for
-         src/hebrew-ui.js (between the CLAUDE HEBREW UI START/END markers).
-      7. Writes patch.ps1 back as UTF-8 (no BOM), LF line endings.
+      6. Does the same for the browser fingerprint preload/main payloads, for
+         src/hebrew-ui.js (between the CLAUDE HEBREW UI START/END markers) and
+         for src/claude-code-hebrew.cjs (CLAUDE CODE HEBREW HELPER).
+      7. Packs src/claude-code-hebrew/* (hook script, output style, CLAUDE.md
+         section) as ASCII-escaped JSON between the CLAUDE CODE HEBREW FILES
+         markers.
+      8. Writes patch.ps1 back as UTF-8 (no BOM), LF line endings.
 
     After running this you MUST re-sign:  tools/sign-release.ps1
     then commit patch.ps1 + patch.ps1.sig together.
@@ -34,9 +38,11 @@ $helperPath     = Join-Path $repoRoot 'src\asar-patch.cjs'
 $fpPreloadPath  = Join-Path $repoRoot 'src\browser-fp-preload.js'
 $fpMainPath     = Join-Path $repoRoot 'src\browser-fp-main.js'
 $hebrewUiPath   = Join-Path $repoRoot 'src\hebrew-ui.js'
+$ccHelperPath   = Join-Path $repoRoot 'src\claude-code-hebrew.cjs'
+$ccResDir       = Join-Path $repoRoot 'src\claude-code-hebrew'
 $patchPath      = Join-Path $repoRoot 'patch.ps1'
 
-foreach ($p in @($corePath, $payPath, $helperPath, $fpPreloadPath, $fpMainPath, $hebrewUiPath, $patchPath)) {
+foreach ($p in @($corePath, $payPath, $helperPath, $fpPreloadPath, $fpMainPath, $hebrewUiPath, $ccHelperPath, $ccResDir, $patchPath)) {
     if (-not (Test-Path $p)) { Write-Host "Missing: $p" -ForegroundColor Red; exit 1 }
 }
 
@@ -154,6 +160,42 @@ if (-not [regex]::IsMatch($updated, $hebrewUiPattern)) {
 }
 $hebrewUiEvaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) $hebrewUiBlock }
 $updated = [regex]::Replace($updated, $hebrewUiPattern, $hebrewUiEvaluator, [System.Text.RegularExpressions.RegexOptions]::Singleline)
+
+# Claude Code in Hebrew: the install/remove helper (same checks as the ASAR helper)...
+$ccHelper = (Read-Lf $ccHelperPath).TrimEnd("`n")
+if ($ccHelper -match '[^\x00-\x7F]') {
+    Write-Host "src/claude-code-hebrew.cjs contains non-ASCII characters - aborting." -ForegroundColor Red; exit 1
+}
+if ($ccHelper -match "(?m)^'@") {
+    Write-Host "src/claude-code-hebrew.cjs has a line starting with '@ - aborting." -ForegroundColor Red; exit 1
+}
+& node --check $ccHelperPath
+if (-not $?) { Write-Host "node --check failed on src/claude-code-hebrew.cjs - aborting." -ForegroundColor Red; exit 1 }
+$ccHelperBlock = "// --- CLAUDE CODE HEBREW HELPER START ---`n" + $ccHelper + "`n// --- CLAUDE CODE HEBREW HELPER END ---"
+$ccHelperPattern = '(?s)// --- CLAUDE CODE HEBREW HELPER START ---.*?// --- CLAUDE CODE HEBREW HELPER END ---'
+if (-not [regex]::IsMatch($updated, $ccHelperPattern)) {
+    Write-Host "CLAUDE CODE HEBREW HELPER markers not found in patch.ps1" -ForegroundColor Red; exit 1
+}
+$ccHelperEvaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) $ccHelperBlock }
+$updated = [regex]::Replace($updated, $ccHelperPattern, $ccHelperEvaluator, [System.Text.RegularExpressions.RegexOptions]::Singleline)
+
+# ...and the files it installs, as JSON with every non-ASCII char escaped (\uXXXX).
+$ccFilesJs = "const fs=require('fs'),p=require('path');const d=process.argv[1];" +
+    "const r=f=>fs.readFileSync(p.join(d,f),'utf8').replace(/^\uFEFF/,'').replace(/\r\n/g,'\n');" +
+    "const o={hook:r('hook.ps1'),outputStyle:r('output-style.md'),claudeMd:r('claude-md.md')};" +
+    "process.stdout.write(JSON.stringify(o,null,1).replace(/[\u007f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')))"
+$ccFiles = (@(& node -e $ccFilesJs $ccResDir) -join "`n").TrimEnd("`n")
+if (-not $? -or -not $ccFiles.StartsWith('{')) { Write-Host "Packing src/claude-code-hebrew failed - aborting." -ForegroundColor Red; exit 1 }
+if ($ccFiles -match '[^\x00-\x7F]' -or $ccFiles -match "(?m)^'@") {
+    Write-Host "Packed src/claude-code-hebrew is not here-string safe - aborting." -ForegroundColor Red; exit 1
+}
+$ccFilesBlock = "// --- CLAUDE CODE HEBREW FILES START ---`n" + $ccFiles + "`n// --- CLAUDE CODE HEBREW FILES END ---"
+$ccFilesPattern = '(?s)// --- CLAUDE CODE HEBREW FILES START ---.*?// --- CLAUDE CODE HEBREW FILES END ---'
+if (-not [regex]::IsMatch($updated, $ccFilesPattern)) {
+    Write-Host "CLAUDE CODE HEBREW FILES markers not found in patch.ps1" -ForegroundColor Red; exit 1
+}
+$ccFilesEvaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) $ccFilesBlock }
+$updated = [regex]::Replace($updated, $ccFilesPattern, $ccFilesEvaluator, [System.Text.RegularExpressions.RegexOptions]::Singleline)
 
 # Sanity guard: never write a suspiciously small file (protects against any
 # upstream failure that could otherwise truncate patch.ps1).

@@ -357,8 +357,10 @@ try {
     $script:RtlFile = Join-Path $menuRoot 'rtl.txt'
     $script:CustomFontStageKey = 'HKCU:\Software\ClaudeRtlPatch-test-does-not-exist'
     $script:HebrewUiFile = Join-Path $menuRoot 'hebrew-ui.txt'
+    $script:ClaudeCodeHebrewFile = Join-Path $menuRoot 'claude-code-hebrew.txt'
     foreach ($n in 'ConvertTo-OnOff', 'Get-RtlConfig', 'Save-RtlConfig', 'Resolve-Rtl',
                    'ConvertTo-HebrewUiState', 'Get-HebrewUiConfig', 'Save-HebrewUiConfig', 'Resolve-HebrewUi', 'Set-HebrewUiMenu',
+                   'Get-ClaudeCodeHebrewConfig', 'Save-ClaudeCodeHebrewConfig', 'Resolve-ClaudeCodeHebrew',
                    'Get-MenuSettingsKey', 'Write-MenuSetting', 'Wait-MenuEnter', 'Show-Menu') { Import-PatchFunction $n }
     function Write-Log { }
     function Write-Warn { }
@@ -383,6 +385,12 @@ try {
     Assert ((Resolve-Rtl) -eq 'off') 'no -Rtl: the saved choice is used'
     Save-RtlConfig 'on'
 
+    Assert ((Get-ClaudeCodeHebrewConfig) -eq 'off') 'Claude Code in Hebrew is off by default'
+    $script:ClaudeCodeHebrew = 'yes'
+    Assert ((Resolve-ClaudeCodeHebrew) -eq 'on' -and (Get-ClaudeCodeHebrewConfig) -eq 'on') '-ClaudeCodeHebrew yes is applied and persisted'
+    $script:ClaudeCodeHebrew = $null
+    Save-ClaudeCodeHebrewConfig 'off'
+
     # Menu: render, switch A and D, then exit. Every external effect is mocked.
     $script:Fp = 'off'
     function Get-MenuPatchStatus { @{ Text = 'Claude 1.0 -- not patched.'; Color = 'Yellow' } }
@@ -394,7 +402,7 @@ try {
     function Clear-Host { }
     function Write-Host { $script:MenuOut += , ($args -join ' ') }
     function Install-Patch { $script:Installed = $true }
-    $script:Answers = [System.Collections.Queue]::new(@('a', 'D', 'e', '1', '', 'zz', '0'))
+    $script:Answers = [System.Collections.Queue]::new(@('a', 'D', 'e', '1', '', 'f', 'zz', '0'))
     function Read-Host { $script:Answers.Dequeue() }
     $script:MenuOut = @(); $script:Installed = $false
     Show-Menu
@@ -403,12 +411,61 @@ try {
     Assert ($script:Fp -eq 'on') "menu: 'D' switches the fingerprint fix on"
     Assert ((Get-HebrewUiConfig) -eq 'auto') "menu: 'E' then 1 switches the Hebrew interface to auto"
     Assert (@($script:MenuOut | Where-Object { $_ -like '*Hebrew interface (official)*' }).Count -ge 1) 'menu: lists the Hebrew interface option'
+    Assert ((Get-ClaudeCodeHebrewConfig) -eq 'on') "menu: 'F' switches Claude Code in Hebrew on"
+    Assert (@($script:MenuOut | Where-Object { $_ -like '*Claude Code answers in Hebrew*' }).Count -ge 1) 'menu: lists the Claude Code option'
     Assert (-not $script:Installed) 'menu: exits on 0 without applying anything'
     Assert (@($script:MenuOut | Where-Object { $_ -like '*Settings changed*' }).Count -ge 1) 'menu: says when settings changed'
     Assert ($script:Answers.Count -eq 0) 'menu: unknown input just redraws'
 } finally {
     $global:RtlStateDir = $savedStateDir
     Remove-Item -LiteralPath $menuRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# --- Claude Code in Hebrew: install, run the installed hook, remove -------------------
+Write-Host "`nClaude Code in Hebrew (end to end)"
+$ccRoot = Join-Path ([IO.Path]::GetTempPath()) ("rtl-cc-" + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path (Join-Path $ccRoot 'state') -Force
+$savedStateDir = $global:RtlStateDir
+try {
+    foreach ($v in 'CLAUDE_CODE_HEBREW_HELPER', 'CLAUDE_CODE_HEBREW_FILES') {
+        $asg = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+            $n.Left.Extent.Text -eq "`$$v" }, $true)
+        . ([ScriptBlock]::Create($asg.Extent.Text))
+    }
+    foreach ($n in 'Sync-ClaudeCodeHebrew', 'Get-ClaudeCodeConfigDir') { Import-PatchFunction $n }
+    $global:RtlStateDir = Join-Path $ccRoot 'state'
+    $script:ClaudeCodeHebrewManifest = Join-Path $global:RtlStateDir 'claude-code-hebrew.json'
+    $ccDir = Join-Path $ccRoot '.claude'
+    function Get-ClaudeCodeConfigDir { $ccDir }
+    function Protect-RtlStateDir { $true }
+    $script:NodeExe = (Get-Command node.exe -ErrorAction Stop).Source
+    $script:CcOut = @()
+    function Write-Success($m) { $script:CcOut += $m }
+    function Write-Warn($m)    { $script:CcOut += "WARN $m" }
+
+    Assert (-not (Sync-ClaudeCodeHebrew 'off')) 'off with nothing installed: does nothing'
+    Assert (Sync-ClaudeCodeHebrew 'on') "installs ($($script:CcOut -join ' | '))"
+    $settings = [IO.File]::ReadAllText((Join-Path $ccDir 'settings.json')) | ConvertFrom-Json
+    $stopCmd = $settings.hooks.Stop[0].hooks[0].command
+    Assert ($stopCmd -like 'powershell.exe *claude-rtl-hebrew.ps1" stop') 'registers the Stop hook'
+    Assert ((Get-ChildItem -LiteralPath $global:RtlStateDir -Directory -Filter 'work-*').Count -eq 0) 'leaves no work folder behind'
+
+    # Run the installed hook the way Claude Code does.
+    $hookFile = Join-Path $ccDir 'hooks\claude-rtl-hebrew.ps1'
+    $english = '{"last_assistant_message":"Now I am checking the configuration file and the hooks to see what is going on."}'
+    $out = ($english | powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hookFile stop) -join ''
+    Assert ($out -like '{"decision":"block"*' -and $out -notmatch '[^\x00-\x7F]') 'installed hook blocks an English final answer (ASCII JSON)'
+    $hebrew = '{"last_assistant_message":"\u05e1\u05d9\u05d9\u05de\u05ea\u05d9 \u05dc\u05d1\u05d3\u05d5\u05e7."}'
+    $out = ($hebrew | powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hookFile stop) -join ''
+    Assert (-not $out) 'installed hook lets a Hebrew final answer through'
+    $out = ('{"source":"compact"}' | powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hookFile session) -join ''
+    Assert ($out -like '*"hookEventName":"SessionStart"*') 'installed hook adds the reminder at session start'
+
+    Assert (Sync-ClaudeCodeHebrew 'off') 'removes'
+    Assert (-not (Test-Path -LiteralPath $hookFile) -and -not (Test-Path -LiteralPath (Join-Path $ccDir 'settings.json'))) 'nothing of it is left'
+} finally {
+    $global:RtlStateDir = $savedStateDir
+    Remove-Item -LiteralPath $ccRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($failures -gt 0) { Write-Host "`n$failures check(s) failed." -ForegroundColor Red; exit 1 }
