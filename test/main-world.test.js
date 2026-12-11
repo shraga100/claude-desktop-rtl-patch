@@ -168,3 +168,42 @@ test('normalizeMode falls back to auto', () => {
   assert.equal(core.normalizeMode(null), 'auto');
   assert.equal(core.normalizeMode('weird'), 'auto');
 });
+
+test('isProfileUrl: only claude.ai /api/account_profile', () => {
+  assert.equal(core.isProfileUrl('/api/account_profile', 'https://claude.ai/new'), true);
+  assert.equal(core.isProfileUrl('https://claude.ai/api/account_profile?x=1'), true);
+  assert.equal(core.isProfileUrl('/api/account_profile/avatar', 'https://claude.ai/'), false);
+  assert.equal(core.isProfileUrl('https://evil.example/api/account_profile'), false);
+  assert.equal(core.isProfileUrl('/api/organizations/x/account_profile', 'https://claude.ai/'), false);
+});
+
+test('isLocaleOnlyUpdate: the picker\'s exact request, and nothing broader', () => {
+  // What claude.ai sends when Hebrew is picked (captured 2026-12-11).
+  assert.equal(core.isLocaleOnlyUpdate('PUT', '{"locale":"he"}', 'he'), true);
+  assert.equal(core.isLocaleOnlyUpdate('patch', '{"locale":"he"}', 'he'), true);
+  // Other languages are the server's business.
+  assert.equal(core.isLocaleOnlyUpdate('PUT', '{"locale":"en-US"}', 'he'), false);
+  // Anything else in the body must reach the server.
+  assert.equal(core.isLocaleOnlyUpdate('PUT', '{"locale":"he","full_name":"x"}', 'he'), false);
+  assert.equal(core.isLocaleOnlyUpdate('GET', '{"locale":"he"}', 'he'), false);
+  assert.equal(core.isLocaleOnlyUpdate('PUT', 'not json', 'he'), false);
+  assert.equal(core.isLocaleOnlyUpdate('PUT', '["he"]', 'he'), false);
+  assert.equal(core.isLocaleOnlyUpdate('PUT', null, 'he'), false);
+});
+
+test('profileWithLocale: keeps the profile, sets the locale', () => {
+  const out = JSON.parse(core.profileWithLocale('{"uuid":"u1","locale":null,"full_name":"A"}', 'he'));
+  assert.deepEqual(out, { uuid: 'u1', locale: 'he', full_name: 'A' });
+  assert.equal(core.profileWithLocale('not json', 'he'), null);
+  assert.equal(core.profileWithLocale('[1]', 'he'), null);
+  assert.equal(core.profileWithLocale('null', 'he'), null);
+});
+
+test('shouldForceAccountLocale: auto always, menu only after picking Hebrew, off never', () => {
+  assert.equal(core.shouldForceAccountLocale('auto', 'en-US', null, 'he'), true);
+  assert.equal(core.shouldForceAccountLocale('menu', 'he', 'user_choice', 'he'), true);
+  // Claude picked Hebrew from the browser language, not the user: leave the account alone.
+  assert.equal(core.shouldForceAccountLocale('menu', 'he', null, 'he'), false);
+  assert.equal(core.shouldForceAccountLocale('menu', 'en-US', 'user_choice', 'he'), false);
+  assert.equal(core.shouldForceAccountLocale('off', 'he', 'user_choice', 'he'), false);
+});

@@ -35,7 +35,7 @@ Anthropic כבר תרגמה את ממשק claude.ai לעברית. קובץ הת�
 
 ## מגבלות שחשוב לדעת
 
-- **ההגדרה נשמרת רק בדפדפן.** השרת של Anthropic לא מקבל עברית כשפת חשבון (`PUT /api/account_profile {"locale":"he"}` מחזיר שגיאה 400). לכן הבחירה נשמרת מקומית בדפדפן, והחשבון שלכם לא משתנה. באפליקציות אחרות (טלפון, מחשב) הממשק יישאר בשפה הרגילה.
+- **ההגדרה נשמרת רק בדפדפן.** השרת של Anthropic לא מקבל עברית כשפת חשבון (`PUT /api/account_profile {"locale":"he"}` מחזיר שגיאה 400), ובלי עזרה הבחירה בעברית בבורר השפות פשוט לא עושה כלום. לכן התוסף עונה על הבקשה הזו בעצמו: הוא קורא את הפרופיל ומחזיר אותו לאתר עם עברית, בלי לשלוח שום שינוי לשרת. הבחירה נשמרת בדפדפן, והחשבון שלכם לא משתנה. באפליקציות אחרות (טלפון, מחשב) הממשק יישאר בשפה הרגילה.
 - **דפדפן בעברית.** אם שפת הדפדפן הראשונה היא עברית ולא נבחרה שפה במפורש, Claude עצמו בוחר עברית ברגע שהיא זמינה, גם במצב "רק להוסיף לרשימה".
 - **חזרה לאנגלית:** בחרו "כבוי" בחלון התוסף, או בחרו English בבורר השפות של Claude במצב "רק להוסיף לרשימה". הסרת התוסף מחזירה את האתר לאנגלית בטעינה הבאה.
 - **אם Anthropic תשנה את האתר**, התוסף לא מוסיף עברית אם קובץ התרגום העברי לא מופיע בדף, ובכל שגיאה הוא מחזיר את התגובה המקורית בלי שינוי. במקרה הגרוע האתר פשוט יופיע באנגלית.
@@ -99,7 +99,7 @@ git push origin v1.0.0
 
 **How it works.** Anthropic already ships a complete, official Hebrew UI catalog on claude.ai (about 50,000 strings, the same as German) and full RTL support. Hebrew is only missing from the remote "released locales" list that the app receives in its `app_start` bootstrap. A MAIN-world content script, injected at `document_start`, wraps `fetch` (and XHR, as a fallback) for that one request and adds `"he"` to the list. It finds the list by shape (an array containing `en-US` and `de-DE`), never by a hard-coded hash, and only if the page's `meta[name="i18n-catalogs"]` lists a `he` catalog. In "auto" mode it also sets Claude's own `localStorage['spa:locale']` to `he` before the app boots, and overrides an explicit account locale in the bootstrap so Hebrew wins. Any error returns the original response untouched, so a site change degrades to English.
 
-**Limits.** The server rejects `he` as an account locale (`PUT /api/account_profile` returns 400), so the choice lives in the browser only and the account is never changed. A browser whose first language is Hebrew gets Hebrew automatically once it is unlocked. To go back to English, pick "Off" in the popup; the extension restores the previous `spa:locale`.
+**Limits.** The server rejects `he` as an account locale (`PUT /api/account_profile {"locale":"he"}` returns 400), and the picker only switches the UI after that save succeeds. So the extension answers that one request in the page: it reads the profile (GET) and hands it back with `locale: "he"`, never sending the change. The choice lives in the browser only and the account is never changed. Once Hebrew is picked in "list only" mode, an explicit account locale in the bootstrap is overridden too, as in "auto". A browser whose first language is Hebrew gets Hebrew automatically once it is unlocked. To go back to English, pick "Off" in the popup; the extension restores the previous `spa:locale`.
 
 **Privacy.** No data leaves the browser. The only permission is `storage` (for the mode); the content scripts run on `https://claude.ai/*` only. Nothing is collected, sent or shared.
 

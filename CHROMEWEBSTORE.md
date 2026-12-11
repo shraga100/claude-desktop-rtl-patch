@@ -110,7 +110,7 @@ Every screenshot is cropped to dialogs only, so it shows no chat titles, names o
 | Permission | Type | Justification |
 |------------|------|---------------|
 | `storage` | permissions | Saves the one setting the user picks in the popup (Hebrew automatically / add to the language list only / off), so the choice persists between visits. Nothing else is stored. |
-| `https://claude.ai/*` | content_scripts matches (host access) | The extension's only job is to change claude.ai's interface language. Its scripts run only on claude.ai: one adds Hebrew to the list of languages that the site loads at startup, and selects it when the user asked for automatic Hebrew; the other passes the user's chosen mode from the popup to the page. They do not read or change conversations, and they run on no other site. |
+| `https://claude.ai/*` | content_scripts matches (host access) | The extension's only job is to change claude.ai's interface language. Its scripts run only on claude.ai: one adds Hebrew to the list of languages that the site loads at startup, selects it when the user asked for automatic Hebrew, and lets Claude's own language picker accept Hebrew (claude.ai's server cannot save Hebrew as the account language, so the extension answers that one save request inside the browser instead of sending it); the other passes the user's chosen mode from the popup to the page. They do not read or change conversations, and they run on no other site. |
 
 **Remote code:** none. All code is in the package. No `eval`, no external scripts, no fonts or files from the web (the Heebo font is bundled).
 
@@ -132,7 +132,7 @@ Every screenshot is cropped to dialogs only, so it shows no chat titles, names o
 | User activity | No | No | — | No |
 | Website content | No | No | — | No |
 
-Notes for the reviewer: the extension reads claude.ai's own startup response inside the browser, only to add "he" to the list of available interface languages. Nothing from it is stored or sent. It writes claude.ai's own language preference (`spa:locale`) in the site's localStorage, and remembers the previous value so turning the extension off restores it.
+Notes for the reviewer: the extension reads claude.ai's own startup response inside the browser, only to add "he" to the list of available interface languages. Nothing from it is stored or sent. It writes claude.ai's own language preference (`spa:locale`) in the site's localStorage, and remembers the previous value so turning the extension off restores it. When the user picks Hebrew in claude.ai's language picker, the site tries to save it to the account and the server refuses Hebrew; the extension answers that request in the page with the user's own profile (read from claude.ai) marked as Hebrew. The change is never sent, and no data leaves the browser.
 
 ### Data Use Certification
 - [x] Data is NOT sold to third parties
@@ -167,6 +167,7 @@ Notes for the reviewer: the extension reads claude.ai's own startup response ins
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 1.0.1 | 2026-12-11 | Fix: picking עברית in Claude's language picker ("add to the language list only" mode) did nothing, because claude.ai's server refuses to save Hebrew to the account. The choice now works and survives reloads. | Draft |
 | 1.0.0 | 2026-12-11 | First version: Hebrew in Claude's language picker, automatic Hebrew mode, "list only" and "off" modes, popup in Heebo. Minified store build (41 KB ZIP) from a GitHub Action. | Draft |
 
 ## Review Notes

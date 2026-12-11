@@ -4,7 +4,9 @@
  * claude.ai already ships Anthropic's own Hebrew UI catalog; it is only left out of
  * the language picker by a remote "released locales" list in the app_start bootstrap.
  * This script adds "he" to that list (and, in "auto" mode, makes Hebrew the active
- * locale). It never ships or injects any translation of its own.
+ * locale). Because the server refuses to save "he" as the account language, it also
+ * answers the picker's save request locally, so picking Hebrew works. It never ships
+ * or injects any translation of its own.
  *
  * The file has two halves:
  *   1. Pure helpers (no DOM, no globals) — exported for the Node unit tests.
@@ -29,6 +31,7 @@
   const SPA_LOCALE_SOURCE = 'spa:locale-source';
 
   const BOOTSTRAP_PATH = /^\/edge-api\/bootstrap\/[^/]+\/app_start$/;
+  const PROFILE_PATH = '/api/account_profile';
 
   // ---------------------------------------------------------------------------
   // 1. Pure helpers
@@ -191,10 +194,69 @@
     return { set, remove };
   }
 
+  // --- Picking Hebrew in Claude's own language picker -------------------------
+  //
+  // The picker saves the choice with PUT /api/account_profile {"locale":"he"} and only
+  // switches the UI when that succeeds. The server rejects "he" (400, "not one of the
+  // permitted values"), so without help the choice silently does nothing. The page
+  // answers that one request itself: it reads the profile (GET) and hands it back with
+  // locale "he". Nothing is written to the account; the choice lives in the browser,
+  // where claude.ai keeps it anyway (spa:locale).
+
+  function isProfileUrl(url, base) {
+    try {
+      const u = new URL(String(url), base || 'https://claude.ai/');
+      return u.hostname === 'claude.ai' && u.pathname === PROFILE_PATH;
+    } catch {
+      return false;
+    }
+  }
+
+  /** True for a profile update that changes the locale to `locale` and nothing else. */
+  function isLocaleOnlyUpdate(method, bodyText, locale) {
+    const m = String(method || '').toUpperCase();
+    if (m !== 'PUT' && m !== 'PATCH') return false;
+    if (typeof bodyText !== 'string') return false;
+    let body;
+    try {
+      body = JSON.parse(bodyText);
+    } catch {
+      return false;
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+    const keys = Object.keys(body);
+    return keys.length === 1 && keys[0] === 'locale' && body.locale === (locale || TARGET_LOCALE);
+  }
+
+  /** The profile JSON with `locale` set, or null if it is not a JSON object. */
+  function profileWithLocale(profileText, locale) {
+    try {
+      const profile = JSON.parse(profileText);
+      if (!profile || typeof profile !== 'object' || Array.isArray(profile)) return null;
+      profile.locale = locale || TARGET_LOCALE;
+      return JSON.stringify(profile);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Whether the bootstrap's account locale must be replaced with Hebrew. The server cannot
+   * store "he", so an account locale (say en-US, saved by an earlier pick) would otherwise
+   * win over the browser's Hebrew choice on every load. In "auto" always; in "menu" only
+   * once the user picked Hebrew in the picker.
+   */
+  function shouldForceAccountLocale(mode, spaLocale, spaSource, locale) {
+    if (mode === 'auto') return true;
+    if (mode === 'menu') return spaLocale === (locale || TARGET_LOCALE) && spaSource === 'user_choice';
+    return false;
+  }
+
   const api = {
     TARGET_LOCALE, MODES, DEFAULT_MODE, LS_MODE, LS_APPLIED, LS_PREV, SPA_LOCALE, SPA_LOCALE_SOURCE,
     normalizeMode, parseCatalogLocales, isBootstrapUrl, isReleasedList, addLocaleToFeatures,
     findFeatures, rewriteBootstrapText, planLocaleStorage,
+    isProfileUrl, isLocaleOnlyUpdate, profileWithLocale, shouldForceAccountLocale,
   };
 
   if (typeof module !== 'undefined' && module.exports) {
@@ -260,7 +322,8 @@
     const result = rewriteBootstrapText(text, {
       locale: TARGET_LOCALE,
       catalogLocales: cats || undefined,
-      forceAccountLocale: mode === 'auto',
+      forceAccountLocale: shouldForceAccountLocale(
+        mode, lsGet(SPA_LOCALE), lsGet(SPA_LOCALE_SOURCE), TARGET_LOCALE),
     });
     if (result.reason === 'no-catalog' && lsGet(LS_APPLIED) === '1') {
       // Anthropic removed the Hebrew catalog: give the user's old choice back.
@@ -329,7 +392,43 @@
     }
   }
 
+  function hebrewAvailable() {
+    const cats = catalogLocales();
+    return cats === null || cats.includes(TARGET_LOCALE);
+  }
+
+  /** Answers the picker's "save Hebrew" request locally; see isLocaleOnlyUpdate. */
+  async function answerLocaleUpdate(self, args, url, init) {
+    try {
+      const headers = new Headers(init.headers || undefined);
+      headers.delete('content-type');
+      const res = await nativeFetch.call(self, url, {
+        method: 'GET',
+        headers,
+        credentials: init.credentials || 'same-origin',
+      });
+      if (res.ok) {
+        const text = profileWithLocale(await res.text(), TARGET_LOCALE);
+        if (text !== null) {
+          return new Response(text, { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+      }
+    } catch {
+      /* fall back to the real request below */
+    }
+    return nativeFetch.apply(self, args);
+  }
+
   const wrappedFetch = function fetch(input, init) {
+    try {
+      if (init && typeof init.body === 'string' && currentMode() !== 'off' &&
+          isLocaleOnlyUpdate(requestMethod(input, init), init.body, TARGET_LOCALE) &&
+          isProfileUrl(requestUrl(input), location.href) && hebrewAvailable()) {
+        return answerLocaleUpdate(this, arguments, requestUrl(input), init);
+      }
+    } catch {
+      /* fall through to the real request */
+    }
     const promise = nativeFetch.apply(this, arguments);
     try {
       if (currentMode() !== 'off' && requestMethod(input, init) === 'GET' &&

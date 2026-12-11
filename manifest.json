@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ממשק עברי ל-Claude (Hebrew UI for Claude)",
   "short_name": "Claude עברית",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "מעביר את כל הממשק של claude.ai לעברית: תפריטים, כפתורים והגדרות, בתרגום הרשמי של Anthropic ומימין לשמאל. לא רק RTL.",
   "minimum_chrome_version": "111",
   "permissions": ["storage"],
