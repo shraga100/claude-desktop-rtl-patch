@@ -51,7 +51,9 @@ src/main-world.js      רץ בעולם של הדף ב-document_start: עוטף f
 src/bridge.js          מעביר את המצב מ-chrome.storage לדף (localStorage)
 popup/                 חלון ההגדרות (בגופן Heebo, מצורף לתוסף)
 icons/                 אייקונים (נוצרים עם tools/make-icons.py)
-test/                  בדיקות יחידה (Node, בלי תלויות)
+test/                  בדיקות יחידה (Node), ובדיקת החבילה המכווצת (dist.check.js)
+tools/build.mjs        בונה את החבילה לחנות: מיניפיקציה ו-ZIP
+.github/workflows/     GitHub Action שבונה את ה-ZIP בכל push
 store/                 תמונות לחנות, ומקור ה-HTML שלהן ב-store/src
 CHROMEWEBSTORE.md      טקסטים, הרשאות ופרטיות לחנות
 PRIVACY.md             מדיניות פרטיות
@@ -63,10 +65,25 @@ PRIVACY.md             מדיניות פרטיות
 npm test
 ```
 
-אריזה לחנות (יוצר `dist/claude-hebrew-unlock-<version>.zip` עם קובצי ההרצה בלבד):
+### בנייה לחנות
 
 ```
-powershell -File tools/pack.ps1
+npm ci
+npm run build
+npm run test:dist
+```
+
+`npm run build` יוצר שני דברים:
+- `dist/claude-hebrew-unlock-<version>.zip`: הקובץ שמעלים לחנות.
+- `dist/extension/`: אותה חבילה פתוחה, לטעינה ב-Chrome לבדיקה (טעינת תוסף לא ארוז).
+
+בחבילה רק קובצי ההרצה, מכווצים עד הסוף: JavaScript עם terser, CSS עם lightningcss, HTML עם html-minifier-terser, JSON בלי רווחים, ושני קובצי Heebo מצומצמים לתווים שחלון ההגדרות מציג בפועל. ה-ZIP דטרמיניסטי: אותו קוד מקור נותן תמיד אותו קובץ. `npm run test:dist` מריץ את בדיקות היחידה על הקוד המכווץ, ובודק שה-ZIP מכיל רק את הקבצים הנכונים.
+
+**GitHub Action** (`.github/workflows/build.yml`): בכל push ל-main ובכל pull request הוא מריץ את הבדיקות, בונה, בודק את החבילה ומעלה את ה-ZIP כ-artifact של הריצה (בלשונית Actions). תג גרסה, למשל `v1.0.1`, יוצר גם Release עם ה-ZIP מצורף. התג חייב להיות זהה ל-`version` ב-`manifest.json`:
+
+```
+git tag v1.0.0
+git push origin v1.0.0
 ```
 
 ## רישיון
@@ -86,6 +103,6 @@ powershell -File tools/pack.ps1
 
 **Privacy.** No data leaves the browser. The only permission is `storage` (for the mode); the content scripts run on `https://claude.ai/*` only. Nothing is collected, sent or shared.
 
-**Develop.** Load unpacked from `chrome://extensions`. Run `npm test` (Node 18+, no dependencies).
+**Develop.** Load unpacked from `chrome://extensions`. Run `npm test` (Node 20+). Store build: `npm ci && npm run build && npm run test:dist` gives a fully minified `dist/claude-hebrew-unlock-<version>.zip`; the GitHub Action builds the same ZIP on every push and attaches it to a Release for every `v*` tag.
 
 Unofficial; not affiliated with Anthropic.

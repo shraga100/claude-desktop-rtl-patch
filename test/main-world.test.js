@@ -2,7 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const core = require('../src/main-world.js');
+// CHU_CORE lets test/dist.check.js run the same tests against the minified build.
+const core = require(process.env.CHU_CORE || '../src/main-world.js');
 
 const BASE = ['en-US', 'de-DE', 'es-419', 'fr-FR', 'ja-JP', 'zh-Hans'];
 

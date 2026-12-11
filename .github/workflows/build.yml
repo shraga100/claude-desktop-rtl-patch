@@ -1,0 +1,84 @@
+name: Build store ZIP
+
+# Every push and pull request: test, build the minified package, test the build, and
+# upload the store-ready ZIP as a workflow artifact.
+# A tag like v1.0.1 (it must equal manifest.json "version") also publishes a GitHub
+# Release with the ZIP attached as-is, ready to upload to the Chrome Web Store.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      zip: ${{ steps.build.outputs.zip }}
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build minified package
+        id: build
+        run: npm run build
+
+      - name: Test the build
+        run: npm run test:dist
+
+      - name: Tag matches manifest version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          if [ "${GITHUB_REF_NAME#v}" != "${{ steps.build.outputs.version }}" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match manifest.json version ${{ steps.build.outputs.version }}"
+            exit 1
+          fi
+
+      - name: Upload ZIP
+        uses: actions/upload-artifact@v5
+        with:
+          name: claude-hebrew-unlock-${{ steps.build.outputs.version }}
+          path: ${{ steps.build.outputs.zip }}
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: claude-hebrew-unlock-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.zip \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes

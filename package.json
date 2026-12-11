@@ -4,7 +4,19 @@
   "private": true,
   "description": "Chrome extension that unlocks Anthropic's own hidden Hebrew UI on claude.ai",
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "build": "node tools/build.mjs",
+    "test:dist": "node --test test/dist.check.js"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "fflate": "^0.8.4",
+    "html-minifier-terser": "^7.2.0",
+    "lightningcss": "^1.33.0",
+    "subset-font": "^2.10.0",
+    "terser": "^5.51.4"
+  },
+  "engines": {
+    "node": ">=20"
+  }
 }

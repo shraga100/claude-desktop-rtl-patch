@@ -167,7 +167,7 @@ Notes for the reviewer: the extension reads claude.ai's own startup response ins
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 1.0.0 | 2026-12-11 | First version: Hebrew in Claude's language picker, automatic Hebrew mode, "list only" and "off" modes, popup in Heebo. | Draft |
+| 1.0.0 | 2026-12-11 | First version: Hebrew in Claude's language picker, automatic Hebrew mode, "list only" and "off" modes, popup in Heebo. Minified store build (41 KB ZIP) from a GitHub Action. | Draft |
 
 ## Review Notes
 
@@ -178,7 +178,11 @@ Notes for the reviewer: the extension reads claude.ai's own startup response ins
 - Claude's per-paragraph text direction is decided by claude.ai, not by this extension (see `docs/rtl-comparison.md`).
 
 ### Packaging
-The ZIP must contain only: `manifest.json`, `src/`, `popup/`, `icons/`. Exclude `.git/`, `store/`, `test/`, `tools/`, `docs/`, `package.json`, `*.md`.
+Upload the ZIP from the GitHub Action: push a tag `v<version>` (equal to `manifest.json` "version") and take the ZIP from the Release it creates, or from the run's artifact on any push to main. Locally: `npm ci && npm run build && npm run test:dist` → `dist/claude-hebrew-unlock-<version>.zip`.
+
+The ZIP contains only `manifest.json`, `src/`, `popup/`, `icons/`, fully minified (JS: terser; CSS: lightningcss; HTML: html-minifier-terser; JSON compacted; Heebo subset to the popup's characters, font licence included). It never contains `.git/`, `node_modules/`, `store/`, `test/`, `tools/`, `docs/`, `package.json` or `*.md`; `test/dist.check.js` enforces this. Minified code is allowed by the store (no obfuscation, no remote code); the readable source is in the repository if a reviewer asks.
+
+Before each new upload: bump `version` in `manifest.json`, add a row to Version History, tag and push.
 
 ### Rejection History
 None yet.

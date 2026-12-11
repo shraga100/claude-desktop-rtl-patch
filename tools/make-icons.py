@@ -47,7 +47,7 @@ def main() -> None:
     OUT.mkdir(exist_ok=True)
     for size in (16, 32, 48, 128):
         path = OUT / f"icon-{size}.png"
-        draw_icon(size).save(path)
+        draw_icon(size).save(path, optimize=True)
         print(f"{path.relative_to(ROOT)} {size}x{size}")
 
 
