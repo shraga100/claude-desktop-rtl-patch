@@ -34,7 +34,8 @@ function Import-PatchFunction([string]$name) {
     Set-Item -Path "function:script:$name" -Value (Get-Item "function:$name").ScriptBlock
 }
 
-foreach ($n in 'Get-PeSecurityDirOffset', 'Find-Bytes', 'Select-ClaudePackage', 'Stop-ClaudeServices', 'Remove-StaleRtlCerts') {
+foreach ($n in 'Get-PeSecurityDirOffset', 'Find-Bytes', 'Select-ClaudePackage', 'Stop-ClaudeServices', 'Remove-StaleRtlCerts',
+               'Get-ClaudeVersionFromPath', 'Find-StagedClaudeUpdate', 'Resolve-PendingClaudeUpdate') {
     Import-PatchFunction $n
 }
 
@@ -144,6 +145,67 @@ Assert ($script:Stopped -contains $roamCli) 'stops CLI copies under Roaming\Clau
 Assert ($script:Stopped -notcontains $local) 'leaves a standalone ~\.local\bin CLI running'
 Assert (@($script:Stopped | Where-Object { -not $_ }).Count -eq 1) 'stops a claude.exe whose path is unreadable'
 Assert (@($script:Logged | Where-Object { $_ -like 'Leaving 1 standalone*' }).Count -eq 1) 'logs the standalone CLI left running'
+
+# Order: the app's processes go down before its background service.
+$script:Order = @()
+$script:FakeProcs = @([pscustomobject]@{ Path = $desktop })
+function Get-WmiObject { param($Class) [pscustomobject]@{ PathName = 'C:\x\cowork-svc.exe'; Name = 'CoworkVMService'; State = 'Running' } }
+function Stop-Service { param($Name, [switch]$Force) $script:Order += 'service' }
+function Get-Service { param($Name) [pscustomobject]@{ Status = 'Stopped' } }
+function Stop-Process {
+    [CmdletBinding()] param([Parameter(ValueFromPipeline)]$InputObject, [switch]$Force, $Name)
+    process { if ($InputObject) { $script:Order += 'claude' } }
+}
+Stop-ClaudeServices
+Assert (($script:Order -join ',') -eq 'claude,service') "stops Claude processes before the service (got: $($script:Order -join ','))"
+
+# --- Pending (staged) Claude update ------------------------------------------------
+Write-Host "`nResolve-PendingClaudeUpdate"
+$wa = Join-Path ([IO.Path]::GetTempPath()) ("rtl-wa-" + [guid]::NewGuid().ToString('N'))
+function New-FakeClaude([string]$ver) {
+    $d = Join-Path $wa "Claude_${ver}_x64__pzs8sxrjxfjjc"
+    $null = New-Item -ItemType Directory -Path (Join-Path $d 'app\resources') -Force
+    [IO.File]::WriteAllText((Join-Path $d 'app\resources\app.asar'), 'x')
+    return $d
+}
+try {
+    $oldDir = New-FakeClaude '19.9903.0.0'
+    $null = New-FakeClaude '18.57950.2.0'
+    function Get-AppxPackage { [CmdletBinding()] param([switch]$AllUsers, $Name) }
+    function Get-MismatchedConsoleUser { $script:Mismatch }
+    function Add-AppxPackage {
+        [CmdletBinding()] param([switch]$RegisterByFamilyName, $MainPackage)
+        $script:Registered += , $MainPackage
+        if ($script:RegisterWorks) { $script:Current = $script:NewDir }
+    }
+    function Find-ClaudeDir { $script:Calls++; if ($script:Calls -ge $script:SwitchAt) { $script:Current = $script:NewDir }; $script:Current }
+    function Reset-Fake { $script:Current = $oldDir; $script:Calls = 0; $script:SwitchAt = 999; $script:Registered = @(); $script:RegisterWorks = $false; $script:Mismatch = $null }
+
+    Reset-Fake; $script:NewDir = $null
+    Assert ((Resolve-PendingClaudeUpdate $oldDir) -eq $oldDir) 'no newer folder: keeps the current one (an older folder is ignored)'
+
+    $script:NewDir = New-FakeClaude '19.9903.1.0'
+    $staged = Find-StagedClaudeUpdate $oldDir
+    Assert ($staged -and $staged.Version -eq [version]'19.9903.1.0' -and $staged.FullName -eq 'Claude_19.9903.1.0_x64__pzs8sxrjxfjjc') 'finds the staged folder and its package full name'
+
+    Reset-Fake; $script:SwitchAt = 3
+    Assert ((Resolve-PendingClaudeUpdate $oldDir) -eq $script:NewDir) 'Windows registers it after the stop: patches the new folder'
+    Assert ($script:Registered.Count -eq 0) '... without registering it itself'
+
+    Reset-Fake; $script:RegisterWorks = $true
+    Assert ((Resolve-PendingClaudeUpdate $oldDir) -eq $script:NewDir) 'not registered by Windows: registers it and patches the new folder'
+    Assert (($script:Registered -join ',') -eq 'Claude_19.9903.1.0_x64__pzs8sxrjxfjjc') '... registering the staged package once'
+
+    Reset-Fake
+    $threw = $null; try { $null = Resolve-PendingClaudeUpdate $oldDir -TimeoutSeconds 8 } catch { $threw = $_.Exception.Message }
+    Assert ($threw -like '*Nothing was changed*') 'never registered: stops before patching the old folder'
+
+    Reset-Fake; $script:Mismatch = 'OTHER\user'; $script:RegisterWorks = $true
+    $threw = $null; try { $null = Resolve-PendingClaudeUpdate $oldDir -TimeoutSeconds 8 } catch { $threw = $_.Exception.Message }
+    Assert ($script:Registered.Count -eq 0 -and $threw) 'separate admin account (#34): never registers the update to it'
+} finally {
+    Remove-Item -LiteralPath $wa -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 # --- Remove-StaleRtlCerts (shape only; never run against real stores here) -------
 Write-Host "`nRemove-StaleRtlCerts"

@@ -2630,6 +2630,72 @@ function Find-ClaudeDir {
     return $null
 }
 
+# A Claude update can be downloaded (staged) while Claude runs; Windows registers it
+# only after the app and its service close. Find-ClaudeDir ran before the stop, so
+# it can name the old folder, and patching that is wasted: the next launch runs the
+# new version unpatched. Returns the newest staged Claude newer than $ClaudeDir as
+# { Version, Dir, FullName }, or $null. A WindowsApps folder name is the package
+# full name (Claude_<version>_<arch>__<publisherId>).
+function Find-StagedClaudeUpdate {
+    param([string]$ClaudeDir)
+    $curVer = Get-ClaudeVersionFromPath $ClaudeDir
+    if (-not $curVer) { return $null }
+    if ((Split-Path -Leaf $ClaudeDir) -notmatch '^Claude_[\d.]+_(.+)$') { return $null }
+    $suffix = $matches[1]
+    $found = @()
+    try {
+        $found += @(Get-AppxPackage -AllUsers -Name 'Claude' -ErrorAction SilentlyContinue |
+            Where-Object { $_.InstallLocation -and ((Split-Path -Leaf $_.InstallLocation) -like "Claude_*_$suffix") } |
+            ForEach-Object { [pscustomobject]@{ Version = [version]$_.Version; Dir = $_.InstallLocation; FullName = $_.PackageFullName } })
+    } catch { }
+    try {
+        # Fallback when the package API does not list staged packages.
+        $found += @(Get-ChildItem -LiteralPath (Split-Path -Parent $ClaudeDir) -Directory -Filter "Claude_*_$suffix" -ErrorAction SilentlyContinue |
+            ForEach-Object {
+                $v = Get-ClaudeVersionFromPath $_.FullName
+                if ($v) { [pscustomobject]@{ Version = $v; Dir = $_.FullName; FullName = $_.Name } }
+            })
+    } catch { }
+    $newer = @($found | Where-Object { $_.Version -gt $curVer -and (Test-Path (Join-Path $_.Dir 'app\resources\app.asar')) } |
+        Sort-Object Version -Descending)
+    if ($newer.Count -eq 0) { return $null }
+    return $newer[0]
+}
+
+# Called right after Stop-ClaudeServices. With no staged update, returns $ClaudeDir.
+# Otherwise waits for Windows to register the update (asking it to after a few
+# seconds) and returns the new folder; if that never happens, throws before
+# anything is changed.
+function Resolve-PendingClaudeUpdate {
+    param([string]$ClaudeDir, [int]$TimeoutSeconds = 30)
+    $staged = Find-StagedClaudeUpdate $ClaudeDir
+    if (-not $staged) { return $ClaudeDir }
+    Write-Warn ("A Claude update ($($staged.Version)) is downloaded but not installed yet " +
+        "(installed: $(Get-ClaudeVersionFromPath $ClaudeDir)). Waiting for Windows to finish it...")
+    $tried = $false
+    for ($i = 0; $i -lt $TimeoutSeconds; $i++) {
+        $dir = Find-ClaudeDir
+        if ($dir -and $dir -ne $ClaudeDir -and (Get-ClaudeVersionFromPath $dir) -ge $staged.Version) {
+            Write-Success "Claude updated to $(Get-ClaudeVersionFromPath $dir); patching that version."
+            return $dir
+        }
+        if (-not $tried -and $i -ge 5) {
+            $tried = $true
+            # Registration is per user: never register it to a separate admin account (#34).
+            if (-not (Get-MismatchedConsoleUser)) {
+                try {
+                    Write-Log "Asking Windows to install the downloaded update ($($staged.FullName))..."
+                    Add-AppxPackage -RegisterByFamilyName -MainPackage $staged.FullName -ErrorAction Stop
+                } catch { Write-Log "Installing the downloaded update failed: $($_.Exception.Message)" }
+            }
+        }
+        Start-Sleep -Seconds 1
+    }
+    throw ("A Claude update ($($staged.Version)) is downloaded but Windows has not installed it yet, so a " +
+        "patch now would be lost at the next launch. Open Claude Desktop once (it finishes the update), " +
+        "close it, then run the patch again. Nothing was changed.")
+}
+
 # Detects the #34 identity-mismatch: elevation with a separate admin account whose
 # identity doesn't own the Claude registration. Returns the console user's DOMAIN\name
 # only when BOTH hold: (a) its SID differs from ours (SID compare, since name strings
@@ -2650,6 +2716,20 @@ function Get-MismatchedConsoleUser {
 function Stop-ClaudeServices {
     Write-Step "Halting Claude processes and services..."
 
+    # The app first, then its background service: stopping the service under a
+    # running app pulls the backend out from under it.
+    $all = @(Get-Process -Name 'claude' -ErrorAction SilentlyContinue)
+    # claude.exe is also the Claude Code CLI. Stop the desktop app (WindowsApps)
+    # and the CLI copies it runs (...\claude-code\...); leave a standalone CLI
+    # (e.g. ~\.local\bin\claude.exe) running. Unreadable path: stop it.
+    $procs = @($all | Where-Object { -not $_.Path -or $_.Path -match '\\WindowsApps\\|\\claude-code\\' })
+    $kept = $all.Count - $procs.Count
+    if ($kept -gt 0) { Write-Log "Leaving $kept standalone Claude Code CLI process(es) running." }
+    if ($procs) {
+        Write-Log "Killing $($procs.Count) 'claude' process(es)..."
+        $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
+
     $wmiSvc = Get-WmiObject Win32_Service | Where-Object { $_.PathName -match "cowork-svc" }
     if ($wmiSvc) {
         Write-Log "Stopping service: $($wmiSvc.Name) (State: $($wmiSvc.State))"
@@ -2667,21 +2747,11 @@ function Stop-ClaudeServices {
         Write-Log "No cowork-svc Windows service found."
     }
 
-    foreach ($procName in @("claude", "cowork-svc")) {
-        $procs = @(Get-Process -Name $procName -ErrorAction SilentlyContinue)
-        if ($procName -eq 'claude') {
-            # claude.exe is also the Claude Code CLI. Stop the desktop app (WindowsApps)
-            # and the CLI copies it runs (...\claude-code\...); leave a standalone CLI
-            # (e.g. ~\.local\bin\claude.exe) running. Unreadable path: stop it.
-            $all = $procs
-            $procs = @($all | Where-Object { -not $_.Path -or $_.Path -match '\\WindowsApps\\|\\claude-code\\' })
-            $kept = $all.Count - $procs.Count
-            if ($kept -gt 0) { Write-Log "Leaving $kept standalone Claude Code CLI process(es) running." }
-        }
-        if ($procs) {
-            Write-Log "Killing $($procs.Count) '$procName' process(es)..."
-            $procs | Stop-Process -Force -ErrorAction SilentlyContinue
-        }
+    # A cowork-svc the service manager didn't stop (or one started outside it).
+    $svcProcs = @(Get-Process -Name 'cowork-svc' -ErrorAction SilentlyContinue)
+    if ($svcProcs) {
+        Write-Log "Killing $($svcProcs.Count) 'cowork-svc' process(es)..."
+        $svcProcs | Stop-Process -Force -ErrorAction SilentlyContinue
     }
 
     Start-Sleep -Seconds 2
@@ -3876,7 +3946,21 @@ function Install-PatchCore {
     }
 
     Stop-ClaudeServices
-    
+
+    # A pending update registers only now that Claude is closed: patch that version.
+    $ResolvedDir = Resolve-PendingClaudeUpdate $ClaudeDir
+    if ($ResolvedDir -ne $ClaudeDir) {
+        $ClaudeDir = $ResolvedDir
+        $AppDir = Join-Path $ClaudeDir "app"
+        $ResourcesDir = Join-Path $AppDir "resources"
+        $AsarPath = Join-Path $ResourcesDir "app.asar"
+        $ExePath = Join-Path $AppDir "claude.exe"
+        $CoworkSvcPath = Join-Path $ResourcesDir "cowork-svc.exe"
+        if (-not (Test-Path $AsarPath)) { throw "app.asar not found in the updated Claude at $ClaudeDir!" }
+        # The new package's service may have started on registration.
+        Stop-ClaudeServices
+    }
+
     Write-Step "Taking ownership of Claude directories..."
     Take-Ownership $AppDir
     Take-Ownership $ResourcesDir
