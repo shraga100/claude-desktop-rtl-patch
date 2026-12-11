@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head><body>
+<script>
+// Same-origin child document loaded from the server: does it see what the top page sees?
+(async function () {
+  var s = {};
+  try {
+    s.userAgent = navigator.userAgent;
+    s.brands = navigator.userAgentData ? navigator.userAgentData.brands : null;
+    s.languages = navigator.languages;
+    s.hardwareConcurrency = navigator.hardwareConcurrency;
+    s.chromeKeys = window.chrome ? Object.keys(window.chrome).sort() : null;
+    s.loadTimes = window.chrome ? typeof window.chrome.loadTimes : null;
+    s.devicePixelRatio = window.devicePixelRatio;
+    s.screen = [screen.width, screen.height, screen.availWidth, screen.availHeight];
+    s.outer = [window.outerWidth, window.outerHeight];
+    s.notification = typeof Notification !== 'undefined' ? Notification.permission : null;
+    s.hasFocus = document.hasFocus();
+    if (navigator.permissions) s.notificationsQuery = (await navigator.permissions.query({ name: 'notifications' })).state;
+    s.fpInitFlag = !!window.__claudeBrowserFpInit;
+  } catch (e) { s.error = String(e); }
+  parent.postMessage({ fpFrame: s }, '*');
+})();
+</script>
+</body></html>

@@ -175,12 +175,29 @@ function syntaxError(code, isModule) {
     return r.status === 0 ? null : (r.stderr || '').trim().split('\n').slice(0, 6).join(' | ') || 'exit ' + r.status;
 }
 
+// What the optional browser fingerprint fix assumes about Claude's own code. The
+// fix fails safe when one of these stops being true (it just does less), so
+// patch.ps1 warns instead, and a Claude update that breaks one is noticed.
+// - previewSessions: the built-in browser's sessions are made by
+//   session.fromPartition() with a "launch-preview-" partition name.
+// - uaReset: Claude's browser tools end mobile emulation with
+//   Emulation.setUserAgentOverride {userAgent:""}, which the fix turns back into
+//   its desktop override. 'unused' (no override at all) is fine too.
+function checkAssumptions(buffers) {
+    const has = (b, s) => b.includes(s, 0, 'latin1');
+    const previewSessions = buffers.some(b => has(b, 'launch-preview-') && has(b, 'fromPartition('));
+    const overriding = buffers.filter(b => has(b, 'Emulation.setUserAgentOverride'));
+    const uaReset = overriding.length === 0 ? 'unused'
+        : overriding.some(b => has(b, '{userAgent:""}')) ? 'ok' : 'changed';
+    return { previewSessions, uaReset };
+}
+
 function patchArchive(source, dest, rendererPayload, mainPayload) {
     const started = Date.now();
     const report = {
         ok: true, mainEntry: DEFAULT_MAIN, main: 'missing',
         injected: [], alreadyPatched: [], skipped: [], notUtf8: [], unpacked: [],
-        files: 0, bytes: 0, seconds: 0
+        files: 0, bytes: 0, seconds: 0, assumptions: null
     };
     const src = fs.openSync(source, 'r');
     let out = null;
@@ -204,6 +221,8 @@ function patchArchive(source, dest, rendererPayload, mainPayload) {
         }
 
         report.unpacked = archive.unpacked.filter(k => k.startsWith(BUILD_DIR) && k.endsWith('.js'));
+        report.assumptions = checkAssumptions(archive.files
+            .filter(f => f.key.startsWith(BUILD_DIR) && f.key.endsWith('.js')).map(read));
         const edits = new Map();
         for (const f of archive.files) {
             if (!f.key.startsWith(BUILD_DIR) || !f.key.endsWith('.js')) continue;
@@ -285,7 +304,7 @@ function asciiJson(value) {
     return JSON.stringify(value).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
-module.exports = { patchArchive, readArchive, verifyArchive, encodeHeader, integrityOf, inject, decodeUtf8 };
+module.exports = { patchArchive, checkAssumptions, readArchive, verifyArchive, encodeHeader, integrityOf, inject, decodeUtf8 };
 
 if (require.main === module) {
     // Usage: node asar-patch.cjs <source.asar> <dest.asar> <renderer-payload.js> <main-payload.js>

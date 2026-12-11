@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fp-lab: collecting</title>
+<link rel="stylesheet" href="/sub/style.css?run=__RUN__&kind=style">
+<script src="/sub/script.js?run=__RUN__&kind=script"></script>
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 24px; }
+  #status { font-weight: 600; }
+  pre { background: #f4f4f4; padding: 12px; overflow: auto; max-height: 70vh; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>fp-lab</h1>
+<p>Run <code>__RUN__</code>, label <code>__LABEL__</code>. <span id="status">collecting...</span></p>
+<img src="/sub/img.png?run=__RUN__&kind=image" alt="" width="1" height="1">
+<pre id="out"></pre>
+<script>window.FP_RUN = '__RUN__'; window.FP_LABEL = '__LABEL__';</script>
+<script src="/probe.js"></script>
+</body>
+</html>

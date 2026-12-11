@@ -1104,352 +1104,738 @@ $MAIN_INJECTION_CODE = @'
 '@
 
 # OPTIONAL BROWSER FINGERPRINT FIX
-# Renderer-side: fixes window.chrome, userAgentData, screen, DPR, permissions,
-# Notification.permission, hasFocus, navigator.languages. Source:
-# src/browser-fp-renderer.js, spliced in by tools/build-payload.ps1.
-$BROWSER_FP_RENDERER_CODE = @'
-// --- CLAUDE BROWSER FP RENDERER START ---
-// Browser Fingerprint Renderer Patch
-// Fixes client-side fingerprint signals in Claude Desktop's built-in browser
-// (the preview browser) to match a real Chrome browser. This helps pass
-// anti-bot checks (e.g. Cloudflare Turnstile) that fingerprint the browser.
+# Preview-session preload: fixes window.chrome, userAgentData, screen, DPR,
+# permissions, Notification.permission, hasFocus, navigator.languages in the
+# page's main world. Written to $RtlStateDir\fp-preload.js (admin-only) at patch
+# time; the main payload loads it only if its SHA-256 matches. Source:
+# src/browser-fp-preload.js, spliced in by tools/build-payload.ps1.
+$BROWSER_FP_PRELOAD_CODE = @'
+// --- CLAUDE BROWSER FP PRELOAD START ---
+// Browser Fingerprint Preload
+// Registered by browser-fp-main.js on the preview browser sessions only. Runs as
+// a session preload (isolated world): it asks the main process for this page's
+// configuration and hands the fix to the page's MAIN world before any page
+// script runs. The main process also feeds the same function (between the
+// FP-BEGIN/FP-END markers) to iframes and workers over the DevTools protocol.
 //
-// Optional feature: enabled via -FixBrowserFingerprint switch in patch.ps1.
-// When disabled, the placeholder '__BROWSER_FP_ENABLED__' stays as-is and
-// the guard at the top bails out immediately.
-;(function(){
+// Rules the fix follows, because anti-bot scripts check exactly these:
+// - A value is replaced only when Electron's own value is wrong (or missing);
+//   a correct native value is never shadowed.
+// - A replacement sits where Chrome defines the original (prototype or
+//   instance), keeps its name, length and flags, and reads as native code.
+// - Nothing new is visible on the page (no marker globals).
+//
+// Written by patch.ps1 to %ProgramData%\ClaudeRtlPatch\fp-preload.js (admin-only
+// folder); the main process loads it only when its SHA-256 matches.
+// KEEP THIS FILE ASCII-ONLY: it is embedded in patch.ps1.
+;(function () {
     'use strict';
-    if (typeof document === 'undefined') return;
-    var ENABLED = '__BROWSER_FP_ENABLED__';
-    if (ENABLED.indexOf('__') === 0) return; // feature not enabled
-    if (window.__claudeBrowserFpInit) return;
-    window.__claudeBrowserFpInit = true;
-    try {
-        // --- 1. Fix window.chrome ---
-        // Real Chrome exposes loadTimes, csi, app. Electron leaves it empty {}.
-        if (window.chrome && !window.chrome.loadTimes) {
-            var startTime = Date.now() / 1000;
 
-            window.chrome.loadTimes = function() {
-                return {
-                    commitLoadTime: startTime,
-                    connectionInfo: 'h2',
-                    finishDocumentLoadTime: startTime + 0.1,
-                    finishLoadTime: startTime + 0.2,
-                    firstPaintAfterLoadTime: 0,
-                    firstPaintTime: startTime + 0.05,
-                    navigationType: 'Other',
-                    npnNegotiatedProtocol: 'h2',
-                    requestTime: startTime - 0.01,
-                    startLoadTime: startTime,
-                    wasAlternateProtocolAvailable: false,
-                    wasFetchedViaSpdy: true,
-                    wasNpnNegotiated: true
-                };
-            };
-
-            window.chrome.csi = function() {
-                return {
-                    onloadT: startTime * 1000 + 200,
-                    pageT: performance.now(),
-                    startE: startTime * 1000,
-                    tran: 15
-                };
-            };
-
-            if (!window.chrome.app) {
-                window.chrome.app = {
-                    isInstalled: false,
-                    InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' },
-                    RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' },
-                    getDetails: function() { return null; },
-                    getIsInstalled: function() { return false; },
-                    installState: function(cb) { if (cb) cb('not_installed'); },
-                    runningState: function() { return 'cannot_run'; }
-                };
+    /*FP-BEGIN*/
+    function claudeBrowserFp(cfg) {
+        'use strict';
+        try {
+            // self.origin, not location: an about:blank frame or a worker carries
+            // its creator's origin, and a site checks those realms too.
+            var org = String(self.origin);
+            if (!/^https?:\/\//.test(org)) return;
+            var host = new URL(org).hostname.toLowerCase();
+            var firstParty = ['claude.ai', 'claude.com', 'claude.app', 'claude.site',
+                'claudeusercontent.com', 'claudemcpcontent.com',
+                'anthropic.com', 'anthropic.dev', 'ant.dev'];
+            for (var i = 0; i < firstParty.length; i++) {
+                var d = firstParty[i];
+                if (host === d || host.slice(-(d.length + 1)) === '.' + d) return;
             }
-        }
+        } catch (_) { return; }
+        cfg = cfg || {};
+        var W = typeof window !== 'undefined' ? window : null;
+        var G = W || self;
+        // Once per realm. Electron's window.chrome has no loadTimes, so its presence
+        // means the preload or the protocol layer got here first.
+        if (W && W.chrome && typeof W.chrome.loadTimes === 'function') return;
 
-        // --- 2. Fix navigator.userAgentData.brands ---
-        // Electron/Chromium reports only "Chromium" and "Not:A-Brand".
-        // Real Chrome adds "Google Chrome". Override the entire object.
-        if (navigator.userAgentData) {
-            var origUAD = navigator.userAgentData;
-            var chromeVer = '156';
-            var ua = navigator.userAgent;
-            var m = ua.match(/Chrome\/(\d+)/);
-            if (m) chromeVer = m[1];
-
-            var fullChromeVer = chromeVer + '.0.0.0';
-            var m2 = ua.match(/Chrome\/([\d.]+)/);
-            if (m2) fullChromeVer = m2[1];
-
-            var fixedBrands = [
-                { brand: 'Chromium', version: chromeVer },
-                { brand: 'Not.A/Brand', version: '24' },
-                { brand: 'Google Chrome', version: chromeVer }
-            ];
-
-            var fixedFullVersionList = [
-                { brand: 'Chromium', version: fullChromeVer },
-                { brand: 'Not.A/Brand', version: '24.0.0.0' },
-                { brand: 'Google Chrome', version: fullChromeVer }
-            ];
-
-            var uadProxy = {
-                get brands() { return fixedBrands; },
-                get mobile() { return origUAD.mobile; },
-                get platform() { return origUAD.platform; },
-                getHighEntropyValues: function(hints) {
-                    return origUAD.getHighEntropyValues(hints).then(function(vals) {
-                        vals.brands = fixedBrands;
-                        if (vals.fullVersionList) {
-                            vals.fullVersionList = fixedFullVersionList;
-                        }
-                        return vals;
-                    });
-                },
-                toJSON: function() {
-                    return { brands: fixedBrands, mobile: origUAD.mobile, platform: origUAD.platform };
-                }
-            };
-
+        // ---- native-looking replacements ----------------------------------------
+        var natives = new WeakMap();
+        var origToString = Function.prototype.toString;
+        // A function from another frame is shown by that frame's own toString (which
+        // may be patched too), as Chrome would show it.
+        function show(fn) {
+            if (natives.has(fn)) return natives.get(fn);
             try {
-                Object.defineProperty(navigator, 'userAgentData', {
-                    get: function() { return uadProxy; },
-                    configurable: true
-                });
-            } catch(e) {}
+                var own = Object.getPrototypeOf(fn);
+                var ts = own && own !== Function.prototype && own.toString;
+                if (typeof ts === 'function' && ts !== fakeToString) return ts.call(fn);
+            } catch (_) {}
+            return origToString.call(fn);
         }
+        var fakeToString = ({ toString() { return typeof this === 'function' ? show(this) : origToString.call(this); } }).toString;
+        function nat(fn, name) { natives.set(fn, 'function ' + (name ? name + '() ' : '() ') + '{ [native code] }'); return fn; }
+        nat(fakeToString, 'toString');
+        try { Object.defineProperty(Function.prototype, 'toString', { value: fakeToString, writable: true, enumerable: false, configurable: true }); } catch (_) {}
 
-        // --- 3. Fix screen dimensions ---
-        // Electron viewport emulation sets screen.width/height to 0.
-        var screenOverrides = {
-            width: 1920, height: 1080,
-            availWidth: 1920, availHeight: 1032
-        };
+        // fix(nativeValue) runs after the native getter, so a wrong receiver still
+        // throws "Illegal invocation" exactly as in Chrome.
+        function replaceGetter(obj, prop, fix) {
+            var d = obj && Object.getOwnPropertyDescriptor(obj, prop);
+            if (!d || !d.get) return false;
+            var orig = d.get;
+            var g = Object.getOwnPropertyDescriptor({ get [prop]() { return fix.call(this, orig.call(this)); } }, prop).get;
+            nat(g, 'get ' + prop);
+            Object.defineProperty(obj, prop, { get: g, set: d.set, enumerable: d.enumerable, configurable: d.configurable });
+            return true;
+        }
+        function replaceMethod(obj, prop, makeFn) {
+            var d = obj && Object.getOwnPropertyDescriptor(obj, prop);
+            if (!d || typeof d.value !== 'function') return false;
+            var impl = makeFn(d.value);
+            var f = ({ [prop]() { return impl.apply(this, arguments); } })[prop];
+            try { Object.defineProperty(f, 'length', { value: d.value.length, configurable: true }); } catch (_) {}
+            nat(f, prop);
+            Object.defineProperty(obj, prop, { value: f, writable: d.writable, enumerable: d.enumerable, configurable: d.configurable });
+            return true;
+        }
 
         try {
-            if (screen.width === 0) {
-                Object.keys(screenOverrides).forEach(function(prop) {
-                    try {
-                        Object.defineProperty(screen, prop, {
-                            get: function() { return screenOverrides[prop]; },
-                            configurable: true
+            // 1. window.chrome: Chrome exposes loadTimes, csi and app; Electron does not.
+            if (W && W.chrome) {
+                var perf = W.performance;
+                var nav = function () { try { return perf.getEntriesByType('navigation')[0] || {}; } catch (_) { return {}; } };
+                var origin = function () { return (perf.timeOrigin || Date.now()) / 1000; };
+                var paintAt = function () {
+                    try { var p = perf.getEntriesByName('first-paint')[0]; return p ? origin() + p.startTime / 1000 : 0; } catch (_) { return 0; }
+                };
+                var loadTimes = [() => {
+                    var n = nav(), o = origin(), proto = n.nextHopProtocol || 'http/1.1';
+                    var spdy = proto === 'h2' || proto === 'h3';
+                    return {
+                        requestTime: o + (n.requestStart || 0) / 1000, startLoadTime: o + (n.startTime || 0) / 1000,
+                        commitLoadTime: o + (n.responseStart || 0) / 1000,
+                        finishDocumentLoadTime: n.domContentLoadedEventEnd ? o + n.domContentLoadedEventEnd / 1000 : 0,
+                        finishLoadTime: n.loadEventEnd ? o + n.loadEventEnd / 1000 : 0,
+                        firstPaintTime: paintAt(), firstPaintAfterLoadTime: 0,
+                        navigationType: n.type === 'reload' ? 'Reload' : (n.type === 'back_forward' ? 'BackForward' : 'Other'),
+                        wasFetchedViaSpdy: spdy, wasNpnNegotiated: spdy, npnNegotiatedProtocol: spdy ? proto : 'unknown',
+                        wasAlternateProtocolAvailable: false, connectionInfo: proto
+                    };
+                }][0];
+                var csi = [() => {
+                    var n = nav(), o = perf.timeOrigin || Date.now();
+                    return { startE: Math.round(o), onloadT: Math.round(o + (n.loadEventEnd || perf.now())), pageT: perf.now(), tran: 15 };
+                }][0];
+                W.chrome.loadTimes = nat(loadTimes, '');
+                W.chrome.csi = nat(csi, '');
+                if (!W.chrome.app) {
+                    var appObj = {
+                        isInstalled: false,
+                        InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' },
+                        RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' },
+                        getDetails() { return null; },
+                        getIsInstalled() { return false; },
+                        installState(cb) { if (typeof cb === 'function') cb('not_installed'); },
+                        runningState() { return 'cannot_run'; }
+                    };
+                    ['getDetails', 'getIsInstalled', 'installState', 'runningState'].forEach(function (k) { nat(appObj[k], k); });
+                    W.chrome.app = appObj;
+                }
+            }
+
+            // 2. navigator.userAgentData: only when the protocol layer did not already
+            //    make Chromium report the Google Chrome brand.
+            var UAD = G.NavigatorUAData && G.NavigatorUAData.prototype;
+            var nativeBrands = [];
+            try { nativeBrands = G.navigator.userAgentData ? G.navigator.userAgentData.brands : []; } catch (_) {}
+            var hasChrome = nativeBrands.some(function (b) { return b.brand === 'Google Chrome'; });
+            if (UAD && cfg.brands && !hasChrome) {
+                var copy = function (list) { return Object.freeze(list.map(function (b) { return { brand: b.brand, version: b.version }; })); };
+                var brands = copy(cfg.brands);
+                replaceGetter(UAD, 'brands', function () { return brands; });
+                replaceMethod(UAD, 'getHighEntropyValues', function (orig) {
+                    return function (hints) {
+                        return orig.call(this, hints).then(function (v) {
+                            v.brands = copy(cfg.brands);
+                            if (v.fullVersionList && cfg.fullVersionList) v.fullVersionList = copy(cfg.fullVersionList);
+                            return v;
                         });
-                    } catch(e) {}
+                    };
+                });
+                replaceMethod(UAD, 'toJSON', function (orig) {
+                    return function () { var v = orig.call(this); v.brands = copy(cfg.brands); return v; };
                 });
             }
-        } catch(e) {}
 
-        // --- 4. Fix window.outerWidth / outerHeight ---
-        // Electron sets these to 0 or equal to inner dims in viewport-emulated
-        // webContents. In a real browser, outer > inner (window chrome adds ~177px).
-        try {
-            if (window.outerWidth === 0 || window.outerWidth === window.innerWidth) {
-                Object.defineProperty(window, 'outerWidth', {
-                    get: function() {
-                        return screen.availWidth || window.innerWidth || 1280;
-                    },
-                    configurable: true
-                });
+            // 3. navigator.languages: normally set natively per session; this only
+            //    covers a realm where that did not take.
+            if (cfg.languages && cfg.languages.length) {
+                var current = [];
+                try { current = Array.from(G.navigator.languages); } catch (_) {}
+                if (current.join(',') !== cfg.languages.join(',')) {
+                    var langs = Object.freeze(cfg.languages.slice());
+                    var NavP = Object.getPrototypeOf(G.navigator);
+                    replaceGetter(NavP, 'languages', function () { return langs; });
+                    replaceGetter(NavP, 'language', function () { return langs[0]; });
+                }
             }
-            if (window.outerHeight === 0 || window.outerHeight <= window.innerHeight) {
-                Object.defineProperty(window, 'outerHeight', {
-                    get: function() {
-                        return screen.availHeight || ((window.innerHeight || 600) + 177);
-                    },
-                    configurable: true
-                });
-            }
-        } catch(e) {}
 
-        // --- 5. Fix devicePixelRatio ---
-        // Electron viewport emulation forces DPR to 1. Most modern displays are 1.25-2.0.
-        try {
-            if (window.devicePixelRatio === 1) {
-                var origScreenWidth = Object.getOwnPropertyDescriptor(Screen.prototype, 'width');
-                var isEmulated = !origScreenWidth || screen.width === 0 ||
-                    screen.width === screenOverrides.width;
-                if (isEmulated) {
-                    Object.defineProperty(window, 'devicePixelRatio', {
-                        get: function() { return 1.5; },
-                        configurable: true
+            // 4. Permission states: Electron answers "denied" with no permission
+            //    handler; Chrome's defaults are "prompt" or, for these, as listed.
+            var CHROME_DEFAULT = {
+                'clipboard-write': 'granted', 'background-sync': 'granted', 'background-fetch': 'granted',
+                'accelerometer': 'granted', 'gyroscope': 'granted', 'magnetometer': 'granted',
+                'screen-wake-lock': 'granted', 'storage-access': 'granted', 'payment-handler': 'granted',
+                'keyboard-lock': 'granted', 'pointer-lock': 'granted', 'periodic-background-sync': 'denied'
+            };
+            var PermP = G.Permissions && G.Permissions.prototype;
+            var StatusP = G.PermissionStatus && G.PermissionStatus.prototype;
+            if (PermP && StatusP) {
+                var forced = new WeakMap();
+                replaceGetter(StatusP, 'state', function (v) { return forced.has(this) ? forced.get(this) : v; });
+                replaceMethod(PermP, 'query', function (orig) {
+                    return function (desc) {
+                        return orig.call(this, desc).then(function (status) {
+                            try {
+                                var name = desc && desc.name;
+                                if (status && status.state === 'denied') {
+                                    var want = CHROME_DEFAULT[name] || 'prompt';
+                                    if (want !== 'denied') forced.set(status, want);
+                                }
+                            } catch (_) {}
+                            return status;
+                        });
+                    };
+                });
+            }
+
+            // 5. Notification.permission: "default" before any decision, not "denied".
+            if (G.Notification) {
+                replaceGetter(G.Notification, 'permission', function (v) { return v === 'denied' ? 'default' : v; });
+            }
+
+            if (W) {
+                var sc = cfg.screen || null;
+                // 6. screen: Electron can report 0 while the pane is hidden or not laid
+                //    out yet; then the real display's size stands in.
+                if (sc && W.screen.width === 0 && W.Screen) {
+                    ['width', 'height', 'availWidth', 'availHeight'].forEach(function (p) {
+                        replaceGetter(W.Screen.prototype, p, function (v) { return v || sc[p] || 0; });
+                    });
+                }
+                // 7. outerWidth / outerHeight: same, never below the viewport.
+                if (W.outerWidth === 0 || W.outerHeight === 0) {
+                    replaceGetter(W, 'outerWidth', function (v) {
+                        return v > 0 ? v : Math.max(W.innerWidth, (sc && sc.availWidth) || W.innerWidth);
+                    });
+                    replaceGetter(W, 'outerHeight', function (v) {
+                        if (v > 0) return v;
+                        var avail = (sc && sc.availHeight) || (W.innerHeight + 85);
+                        return Math.max(W.innerHeight, Math.min(avail, W.innerHeight + 85));
+                    });
+                }
+                // 8. devicePixelRatio: 1 while not laid out; the display's real scale.
+                if (sc && sc.scaleFactor && sc.scaleFactor !== 1 && W.devicePixelRatio === 1) {
+                    replaceGetter(W, 'devicePixelRatio', function (v) { return v === 1 ? sc.scaleFactor : v; });
+                }
+                // 9. document.hasFocus: the pane is rarely focused while visible. Top
+                //    frame only: an iframe is unfocused in Chrome too.
+                if (W.Document && W === W.top) {
+                    replaceMethod(W.Document.prototype, 'hasFocus', function (orig) {
+                        return function () { return orig.call(this) || this.visibilityState === 'visible'; };
                     });
                 }
             }
-        } catch(e) {}
+        } catch (e) { try { console.error('[Claude FP]', e); } catch (_) {} }
+    }
+    /*FP-END*/
 
-        // --- 6. Fix navigator.permissions.query ---
-        // Electron returns 'denied' for everything. Chrome returns 'prompt'.
-        if (navigator.permissions && navigator.permissions.query) {
-            var origQuery = navigator.permissions.query.bind(navigator.permissions);
-            navigator.permissions.query = function(desc) {
-                return origQuery(desc).then(function(result) {
-                    if (result.state === 'denied') {
-                        try {
-                            Object.defineProperty(result, 'state', {
-                                get: function() {
-                                    if (desc.name === 'clipboard-write') return 'granted';
-                                    return 'prompt';
-                                },
-                                configurable: true
-                            });
-                        } catch(e) {}
-                    }
-                    return result;
-                });
-            };
+    try {
+        var electron = require('electron');
+        var cfg = null;
+        try { cfg = electron.ipcRenderer.sendSync('claude-browser-fp:config'); } catch (_) {}
+        if (!cfg) return; // not a preview page the main process vouches for
+        if (process.contextIsolated === false) { claudeBrowserFp(cfg); return; }
+        if (electron.contextBridge && typeof electron.contextBridge.executeInMainWorld === 'function') {
+            electron.contextBridge.executeInMainWorld({ func: claudeBrowserFp, args: [cfg] });
+        } else if (electron.webFrame) {
+            electron.webFrame.executeJavaScript('(' + claudeBrowserFp.toString() + ')(' + JSON.stringify(cfg) + ')');
         }
-
-        // --- 7. Fix Notification.permission ---
-        // Electron: 'denied'. Chrome (no user action): 'default'.
-        if (typeof Notification !== 'undefined') {
-            try {
-                Object.defineProperty(Notification, 'permission', {
-                    get: function() { return 'default'; },
-                    configurable: true
-                });
-            } catch(e) {}
-        }
-
-        // --- 8. Fix document.hasFocus() ---
-        // The preview browser is often not focused. Override to return true.
-        try {
-            document.hasFocus = function() {
-                return !document.hidden;
-            };
-        } catch(e) {}
-
-        // --- 9. Fix navigator.languages ---
-        // Electron: ["he","en-US"]. Chrome: ["he","en-US","en"].
-        try {
-            var langs = navigator.languages ? Array.from(navigator.languages) : ['en-US'];
-            var last = langs[langs.length - 1];
-            if (last && last.includes('-')) {
-                var base = last.split('-')[0];
-                if (langs.indexOf(base) === -1) {
-                    langs.push(base);
-                    Object.defineProperty(navigator, 'languages', {
-                        get: function() { return Object.freeze(langs); },
-                        configurable: true
-                    });
-                }
-            }
-        } catch(e) {}
-
-    } catch (e) { try { console.error('[Claude Browser FP Renderer]', e); } catch (_) {} }
+    } catch (e) { try { console.error('[Claude FP preload]', e); } catch (_) {} }
 })();
-// --- CLAUDE BROWSER FP RENDERER END ---
+// --- CLAUDE BROWSER FP PRELOAD END ---
 '@
 
-# Main-process side: fixes User-Agent, sec-ch-ua headers, accept-language.
+# Main-process side: scopes the fix to launch-preview sessions, cleans the
+# User-Agent, fixes sec-ch-ua / accept-language, registers the preload.
 # Source: src/browser-fp-main.js, spliced in by tools/build-payload.ps1.
 $BROWSER_FP_MAIN_CODE = @'
 // --- CLAUDE BROWSER FP MAIN START ---
 // Browser Fingerprint Main Process Patch
-// Fixes the User-Agent, sec-ch-ua headers, accept-language, and permission
-// defaults for the preview browser sessions (persist:launch-preview-*).
+// Makes the built-in preview browser (the launch-preview-* sessions) look like a
+// real Chrome of the same Chromium version, consistently in every place a site
+// can look: the page, its iframes and workers, and the HTTP headers.
 //
-// Root cause: the app's UA cleanup function exists and works, but the condition
-// that invokes it checks includes(" Electron/") which never matches because
-// productName is "Claude" (UA has "Claude/" instead of "Electron/").
+// Layers, from the most native to the fallback:
+// 1. Session level (always): the reduced Chrome User-Agent and the language list,
+//    via session.setUserAgent(ua, languages), so navigator.languages and
+//    Accept-Language agree everywhere.
+// 2. DevTools protocol (when possible): Emulation.setUserAgentOverride with full
+//    userAgentMetadata, so Chromium itself reports the "Google Chrome" brand in
+//    navigator.userAgentData, in sec-ch-ua headers (navigations included), in
+//    iframes and in workers; plus the page fix script on every new document.
+//    The app's browser tools own this tab's debugger: we never hold it while
+//    they want it (see manageDebugger).
+// 3. Header hook: corrects or adds the low-entropy sec-ch-ua headers when the
+//    protocol layer is not active.
+// 4. Session preload (fp-preload.js): renderer-side signals Chromium has no
+//    switch for (window.chrome, permission states, screen fallbacks), applied
+//    in the page's main world with native-looking functions.
 //
-// Optional feature: enabled via -FixBrowserFingerprint switch in patch.ps1.
+// Scope rules (each one exists because the app relies on the opposite):
+// - Only sessions the app creates through session.fromPartition() with a
+//   launch-preview-* partition are touched; never the default session, whose
+//   onBeforeSendHeaders handler adds the app's own headers to claude.ai requests.
+// - Electron keeps ONE onBeforeSendHeaders listener per session, so the app's
+//   listener is composed with ours instead of being replaced.
+// - The preload is written by the elevated patch.ps1 into the admin-only
+//   %ProgramData%\ClaudeRtlPatch and is loaded only if its SHA-256 matches the
+//   value patch.ps1 splices in below.
+//
+// Optional feature: enabled via -FixBrowserFingerprint on in patch.ps1.
 // When disabled this code is not injected at all.
 ;(function(){
     try {
         if (global.__claudeBrowserFpPatched) return;
         global.__claudeBrowserFpPatched = true;
 
+        var fs = require('fs');
+        var path = require('path');
+        var crypto = require('crypto');
         var electron = require('electron');
         var app = electron.app;
 
-        function cleanUA(ua) {
-            if (!ua) return ua;
-            return ua
-                .replace(/\s(?!(?:Mozilla|AppleWebKit|Chrome|Safari)\/)[^\s/()]+\/[^\s()]+/g, '')
-                .replace(/\sMSIX$/, '');
+        var DEBUG = process.env.CLAUDE_FP_DEBUG === '1';
+        function fpLog(msg) {
+            if (!DEBUG) return;
+            try {
+                fs.appendFileSync(path.join(app.getPath('userData'), 'fp-debug.log'),
+                    new Date().toISOString() + ' ' + msg + '\n');
+            } catch (_) {}
+        }
+        function noop() {}
+
+        var FIRST_PARTY = ['claude.ai', 'claude.com', 'claude.app', 'claude.site',
+            'claudeusercontent.com', 'claudemcpcontent.com',
+            'anthropic.com', 'anthropic.dev', 'ant.dev'];
+
+        // Hostname of an http(s) URL outside the app's own domains, else null.
+        function externalHost(url) {
+            try {
+                var u = new URL(url);
+                if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+                var h = u.hostname.toLowerCase();
+                for (var i = 0; i < FIRST_PARTY.length; i++) {
+                    var d = FIRST_PARTY[i];
+                    if (h === d || h.slice(-(d.length + 1)) === '.' + d) return null;
+                }
+                return h;
+            } catch (_) { return null; }
         }
 
-        function extractChromeVersion(ua) {
-            var m = ua && ua.match(/Chrome\/(\d+)/);
-            return m ? m[1] : '156';
+        // Chrome sends client hints only to secure contexts (https, localhost).
+        function secureContext(url) {
+            try {
+                var u = new URL(url);
+                return u.protocol === 'https:' || u.protocol === 'wss:' ||
+                    u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]' ||
+                    /\.localhost$/.test(u.hostname);
+            } catch (_) { return false; }
         }
 
-        var patchedSessions = new WeakSet();
+        function isPreviewPartition(name) {
+            return typeof name === 'string' && name.replace(/^persist:/, '').indexOf('launch-preview-') === 0;
+        }
 
-        app.on('session-created', function(ses) {
-            if (patchedSessions.has(ses)) return;
-            patchedSessions.add(ses);
+        // ---- identity: what a real Chrome of this Chromium version reports --------
+        var FULL_VERSION = String(process.versions.chrome || '156.0.0.0');
+        var MAJOR = FULL_VERSION.split('.')[0];
 
-            var storagePath = ses.storagePath || '';
-            if (!storagePath.includes('launch-preview')) return;
+        // Chromium's GREASE brand list (components/embedder_support/user_agent_utils.cc):
+        // seeded by the major version, so a real Chrome 156 sends exactly this.
+        function greasedBrands(major, full) {
+            var seed = parseInt(major, 10) || 0;
+            var chars = [' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_'];
+            var grease = 'Not' + chars[seed % chars.length] + 'A' + chars[(seed + 1) % chars.length] + 'Brand';
+            var gv = ['8', '99', '24'][seed % 3];
+            var orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+            var order = orders[seed % 6];
+            function build(gVer, ver) {
+                var list = [];
+                list[order[0]] = { brand: grease, version: gVer };
+                list[order[1]] = { brand: 'Chromium', version: ver };
+                list[order[2]] = { brand: 'Google Chrome', version: ver };
+                return list;
+            }
+            return { brands: build(gv, major), fullVersionList: build(gv + '.0.0.0', full) };
+        }
+        var BRANDS = greasedBrands(MAJOR, FULL_VERSION);
 
-            var ua = ses.getUserAgent();
-            if (!ua || (!ua.includes(' Claude/') && !ua.includes(' MSIX'))) return;
+        function headerBrands(list) {
+            return list.map(function(b) { return '"' + b.brand + '";v="' + b.version + '"'; }).join(', ');
+        }
 
-            var cleanedUA = cleanUA(ua);
-            var chromeVer = extractChromeVersion(ua);
-            ses.setUserAgent(cleanedUA);
+        // Chrome freezes the UA string's version to <major>.0.0.0 (UA reduction).
+        function chromeUA(ua) {
+            var base = ua || ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' + MAJOR + '.0.0.0 Safari/537.36');
+            base = base.replace(/\s(?!(?:Mozilla|AppleWebKit|Chrome|Safari)\/)[^\s/()]+\/[^\s()]+/g, '').replace(/\sMSIX$/, '');
+            return base.replace(/Chrome\/[\d.]+/, 'Chrome/' + MAJOR + '.0.0.0');
+        }
 
-            ses.webRequest.onBeforeSendHeaders(function(details, callback) {
-                var headers = details.requestHeaders;
+        // Windows platform version as Chromium computes it (UniversalApiContract).
+        var platformVersionCache = null;
+        function platformVersion() {
+            if (platformVersionCache) return platformVersionCache;
+            platformVersionCache = '15.0.0';
+            try {
+                var out = require('child_process').execFileSync('reg', ['query',
+                    'HKLM\\SOFTWARE\\Microsoft\\WindowsRuntime\\WellKnownContracts',
+                    '/v', 'Windows.Foundation.UniversalApiContract'], { encoding: 'utf8', windowsHide: true, timeout: 3000 });
+                var m = /0x([0-9a-f]+)/i.exec(out);
+                if (m) { var v = parseInt(m[1], 16); platformVersionCache = (v >>> 16) + '.' + (v & 0xffff) + '.0'; }
+            } catch (e) { fpLog('platform version unavailable: ' + e); }
+            return platformVersionCache;
+        }
 
-                if (headers['sec-ch-ua'] || headers['Sec-Ch-Ua']) {
-                    var key = headers['sec-ch-ua'] ? 'sec-ch-ua' : 'Sec-Ch-Ua';
-                    var val = headers[key];
-                    if (val && !val.includes('Google Chrome')) {
-                        headers[key] = '"Chromium";v="' + chromeVer +
-                            '", "Not.A/Brand";v="24", "Google Chrome";v="' + chromeVer + '"';
+        function uaMetadata() {
+            return {
+                brands: BRANDS.brands, fullVersionList: BRANDS.fullVersionList, fullVersion: FULL_VERSION,
+                platform: 'Windows', platformVersion: platformVersion(),
+                architecture: process.arch === 'arm64' ? 'arm' : 'x86',
+                model: '', mobile: false, bitness: process.arch === 'ia32' ? '32' : '64', wow64: false,
+                formFactors: ['Desktop']
+            };
+        }
+
+        // The language list Electron itself gives every renderer (the app locale,
+        // then the OS languages). Workers keep that native list even where no fix
+        // reaches them, so the page, its frames, workers and Accept-Language all
+        // use exactly this one.
+        function languages() {
+            var list = [];
+            function add(t) {
+                if (!t) return;
+                t = String(t).replace(/_/g, '-');
+                if (!list.some(function(x) { return x.toLowerCase() === t.toLowerCase(); })) list.push(t);
+            }
+            try { add(app.getLocale()); } catch (_) {}
+            try { (app.getPreferredSystemLanguages ? app.getPreferredSystemLanguages() : []).forEach(add); } catch (_) {}
+            return list.length ? list : ['en-US'];
+        }
+
+        var identity = null; // computed on first use (app is ready by then)
+        function getIdentity(sessionUA) {
+            if (!identity) {
+                identity = { ua: chromeUA(sessionUA), langs: languages() };
+                fpLog('identity: ' + identity.ua + ' | ' + identity.langs.join(','));
+            }
+            return identity;
+        }
+
+        function overrideParams() {
+            return { userAgent: identity.ua, acceptLanguage: identity.langs.join(','), platform: 'Win32', userAgentMetadata: uaMetadata() };
+        }
+
+        // ---- page script: the preload's function, also handed to CDP ------------
+        var PRELOAD_SHA256 = '__BROWSER_FP_PRELOAD_SHA256__';
+        var preloadPath = null, pageFnSource = null;
+        try {
+            if (PRELOAD_SHA256.indexOf('__') !== 0 && process.env.ProgramData) {
+                var p = path.join(process.env.ProgramData, 'ClaudeRtlPatch', 'fp-preload.js');
+                var bytes = fs.readFileSync(p);
+                if (crypto.createHash('sha256').update(bytes).digest('hex') === PRELOAD_SHA256) {
+                    preloadPath = p;
+                    var text = bytes.toString('utf8');
+                    var a = text.indexOf('/*FP-BEGIN*/'), b = text.indexOf('/*FP-END*/');
+                    if (a !== -1 && b > a) pageFnSource = text.slice(a + 12, b);
+                } else fpLog('preload hash mismatch; renderer fix disabled');
+            }
+        } catch (e) { fpLog('preload unavailable: ' + (e && e.code || e)); }
+
+        function screenConfig() {
+            try {
+                var d = electron.screen.getPrimaryDisplay();
+                return { scaleFactor: d.scaleFactor, width: d.bounds.width, height: d.bounds.height,
+                    availWidth: d.workArea.width, availHeight: d.workArea.height };
+            } catch (_) { return null; }
+        }
+
+        function pageConfig() {
+            return { brands: BRANDS.brands, fullVersionList: BRANDS.fullVersionList, languages: identity ? identity.langs : null,
+                screen: screenConfig() };
+        }
+
+        function pageScript() {
+            return pageFnSource ? '(function(){' + pageFnSource + '\nclaudeBrowserFp(' + JSON.stringify(pageConfig()) + ');})();' : null;
+        }
+
+        var previewSessions = new WeakSet();
+
+        // The preload asks for its configuration; only preview pages get one.
+        try {
+            electron.ipcMain.on('claude-browser-fp:config', function(ev) {
+                try {
+                    var ses = ev.sender && ev.sender.session;
+                    var url = ev.senderFrame ? ev.senderFrame.url : ev.sender.getURL();
+                    ev.returnValue = ses && previewSessions.has(ses) && externalHost(url) ? pageConfig() : null;
+                } catch (_) { ev.returnValue = null; }
+            });
+        } catch (e) { fpLog('ipc handler failed: ' + e); }
+
+        // ---- headers ---------------------------------------------------------------
+        function headerKey(headers, name) {
+            var keys = Object.keys(headers);
+            for (var i = 0; i < keys.length; i++) if (keys[i].toLowerCase() === name) return keys[i];
+            return null;
+        }
+
+        function fixHeaders(headers, url) {
+            var k = headerKey(headers, 'sec-ch-ua');
+            if (k) {
+                if (headers[k].indexOf('Google Chrome') === -1) headers[k] = headerBrands(BRANDS.brands);
+            } else if (secureContext(url)) {
+                headers['sec-ch-ua'] = headerBrands(BRANDS.brands);
+                if (!headerKey(headers, 'sec-ch-ua-mobile')) headers['sec-ch-ua-mobile'] = '?0';
+                if (!headerKey(headers, 'sec-ch-ua-platform')) headers['sec-ch-ua-platform'] = '"Windows"';
+            }
+            k = headerKey(headers, 'sec-ch-ua-full-version-list');
+            if (k && headers[k].indexOf('Google Chrome') === -1) headers[k] = headerBrands(BRANDS.fullVersionList);
+            k = headerKey(headers, 'user-agent');
+            if (k && identity && /Electron\/|Claude\/| MSIX|Chrome\/\d+\.(?!0\.0\.0)/.test(headers[k])) headers[k] = identity.ua;
+            return headers;
+        }
+
+        function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+        // Chromium URL match pattern -> RegExp, or null when unsupported.
+        function patternToRegExp(p) {
+            if (p === '<all_urls>') return /^(?:https?|wss?|ftp|file):/i;
+            var m = /^(\*|[a-z][a-z0-9+.-]*):\/\/([^/]*)(\/.*)?$/i.exec(p);
+            if (!m) return null;
+            var scheme = m[1] === '*' ? '(?:https?|wss?)' : escapeRe(m[1]);
+            var host = m[2];
+            var hostRe = host === '*' ? '[^/]*'
+                : host.indexOf('*.') === 0 ? '(?:[^/]*\\.)?' + escapeRe(host.slice(2)) + '(?::\\d+)?'
+                : escapeRe(host) + '(?::\\d+)?';
+            var pathRe = (m[3] || '/').split('*').map(escapeRe).join('.*');
+            return new RegExp('^' + scheme + '://' + hostRe + pathRe + '$', 'i');
+        }
+
+        function makeMatcher(filter) {
+            var urls = (filter.urls || []).map(patternToRegExp);
+            var excl = (filter.excludeUrls || []).map(patternToRegExp);
+            if (urls.indexOf(null) !== -1 || excl.indexOf(null) !== -1) return null;
+            var types = filter.types && filter.types.length ? filter.types : null;
+            return function(d) {
+                if (types && types.indexOf(d.resourceType) === -1) return false;
+                if (urls.length && !urls.some(function(r) { return r.test(d.url); })) return false;
+                return !excl.some(function(r) { return r.test(d.url); });
+            };
+        }
+
+        // Owns the session's single onBeforeSendHeaders slot: the app's listener
+        // (with its own filter) runs first, then our header fixes on its result.
+        function hookBeforeSendHeaders(ses) {
+            var wr = ses.webRequest;
+            if (!wr || typeof wr.onBeforeSendHeaders !== 'function') return;
+            var orig = wr.onBeforeSendHeaders.bind(wr);
+            var appListener = null, appMatch = null;
+
+            function register() {
+                orig(function(details, callback) {
+                    function finish(res) {
+                        var out = res || {};
+                        if (out.cancel || out.redirectURL || !externalHost(details.url)) { callback(out); return; }
+                        var base = out.requestHeaders || details.requestHeaders || {};
+                        var headers = fixHeaders(Object.assign({}, base), details.url);
+                        callback(Object.assign({}, out, { requestHeaders: headers }));
+                    }
+                    if (appListener && (!appMatch || appMatch(details))) {
+                        try { appListener(details, finish); } catch (e) { fpLog('app listener threw: ' + e); finish(null); }
+                    } else {
+                        finish(null);
+                    }
+                });
+            }
+
+            wr.onBeforeSendHeaders = function(a, b) {
+                var filter = (typeof a === 'function' || a == null) ? null : a;
+                var listener = typeof a === 'function' ? a : (typeof b === 'function' ? b : null);
+                var matcher = null;
+                if (filter && listener) {
+                    matcher = makeMatcher(filter);
+                    if (!matcher) {
+                        fpLog('unsupported webRequest filter; app listener takes over');
+                        return orig.apply(null, arguments);
                     }
                 }
+                appListener = listener;
+                appMatch = matcher;
+                register();
+            };
+            register();
+        }
 
-                var fvlKey = headers['sec-ch-ua-full-version-list'] ? 'sec-ch-ua-full-version-list' :
-                             headers['Sec-Ch-Ua-Full-Version-List'] ? 'Sec-Ch-Ua-Full-Version-List' : null;
-                if (fvlKey) {
-                    var fvl = headers[fvlKey];
-                    if (fvl && !fvl.includes('Google Chrome')) {
-                        var fullVer = ua.match(/Chrome\/([\d.]+)/);
-                        var fv = fullVer ? fullVer[1] : chromeVer + '.0.0.0';
-                        headers[fvlKey] = '"Chromium";v="' + fv +
-                            '", "Not.A/Brand";v="24.0.0.0", "Google Chrome";v="' + fv + '"';
-                    }
+        // ---- DevTools protocol ----------------------------------------------------
+        // The app's browser tools attach this tab's debugger themselves and, when it
+        // is already attached, skip part of their own setup. So: we attach only while
+        // nobody else holds it, report "not attached" while we do, step aside the
+        // moment the app attaches (then apply the override through its session), and
+        // turn the app's own "clear the user agent override" into our desktop one.
+        var managed = new WeakSet();
+        function withTimeout(p, ms) {
+            return Promise.race([p, new Promise(function(r) { setTimeout(r, ms); })]);
+        }
+        function manageDebugger(wc) {
+            var dbg;
+            try { dbg = wc.debugger; } catch (_) { return; }
+            if (!dbg || managed.has(dbg)) return;
+            managed.add(dbg);
+
+            var realAttach = dbg.attach.bind(dbg);
+            var realDetach = dbg.detach.bind(dbg);
+            var realIsAttached = dbg.isAttached.bind(dbg);
+            var realSend = dbg.sendCommand.bind(dbg);
+            var ours = false;
+            var parked = false; // the app detached us on purpose for this page
+
+            function send(method, params, sessionId) {
+                try { return Promise.resolve(realSend(method, params || {}, sessionId)).catch(function(e) { fpLog(method + ' failed: ' + (e && e.message || e)); }); }
+                catch (e) { fpLog(method + ' threw: ' + e); return Promise.resolve(); }
+            }
+
+            // Override + page script for one target (the tab itself or a child).
+            function prepare(sessionId, type) {
+                var jobs = [], src = pageScript();
+                if (type === 'worker' || type === 'shared_worker' || type === 'service_worker') {
+                    // A worker has no "new document": it runs the fix once, before its
+                    // own script when it is still waiting for us.
+                    jobs.push(send('Network.setUserAgentOverride', overrideParams(), sessionId));
+                    if (src) jobs.push(send('Runtime.evaluate', { expression: src }, sessionId));
+                } else {
+                    jobs.push(send('Emulation.setUserAgentOverride', overrideParams(), sessionId));
+                    if (src) jobs.push(send('Page.addScriptToEvaluateOnNewDocument', { source: src }, sessionId));
                 }
+                return Promise.all(jobs);
+            }
 
-                var alKey = headers['accept-language'] ? 'accept-language' :
-                            headers['Accept-Language'] ? 'Accept-Language' : null;
-                if (alKey) {
-                    var al = headers[alKey];
-                    if (al && !/;q=/.test(al)) {
-                        var langs = al.split(',').map(function(l) { return l.trim(); });
-                        if (langs.length <= 2) {
-                            headers[alKey] = langs[0] + ',en-US;q=0.9,en;q=0.8';
-                        }
-                    }
-                }
+            var attempts = [];
+            function ourAttach() {
+                if (parked || ours || wc.isDestroyed() || realIsAttached()) return;
+                var url = wc.getURL();
+                if (url && url !== 'about:blank' && !externalHost(url)) return;
+                // Something keeps detaching us (e.g. DevTools): stop trying for a while.
+                var now = Date.now();
+                attempts = attempts.filter(function(t) { return now - t < 10000; });
+                if (attempts.length >= 3) { fpLog('debugger: giving up on ' + wc.id + ' for now'); return; }
+                attempts.push(now);
+                try { realAttach('1.3'); } catch (e) { fpLog('attach failed: ' + e); return; }
+                ours = true;
+                prepare(undefined, 'page');
+                send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+                fpLog('debugger: ours on ' + wc.id);
+            }
 
-                var uaKey = headers['user-agent'] ? 'user-agent' :
-                            headers['User-Agent'] ? 'User-Agent' : null;
-                if (uaKey && headers[uaKey]) {
-                    var h = headers[uaKey];
-                    if (h.includes(' Claude/') || h.includes(' MSIX')) {
-                        headers[uaKey] = cleanUA(h);
-                    }
-                }
+            function stepAside() {
+                if (!ours) return;
+                ours = false;
+                try { realDetach(); } catch (_) {}
+            }
 
-                callback({ requestHeaders: headers });
+            dbg.on('message', function(ev, method, params, sessionId) {
+                if (method !== 'Target.attachedToTarget' || !params || !params.sessionId) return;
+                var child = params.sessionId, type = params.targetInfo && params.targetInfo.type;
+                if (!ours) { prepare(child, type); return; } // the app's session: best effort
+                var resume = function() { send('Runtime.runIfWaitingForDebugger', {}, child); };
+                var nested = type === 'iframe' || type === 'page'
+                    ? send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, child) : null;
+                // A paused child must never stay paused: resume after 1s at the latest.
+                withTimeout(Promise.all([prepare(child, type), nested]), 1000).then(resume, resume);
+            });
+            dbg.on('detach', function() {
+                if (ours) { ours = false; setTimeout(ourAttach, 0); }
             });
 
-            ses.setPermissionCheckHandler(function(webContents, permission, requestingOrigin, details) {
-                return false;
-            });
+            dbg.isAttached = function() { return ours ? false : realIsAttached(); };
+            dbg.attach = function(version) {
+                stepAside();
+                var r = realAttach(version);
+                parked = false;
+                prepare(undefined, 'page');
+                fpLog('debugger: app attached on ' + wc.id);
+                return r;
+            };
+            dbg.detach = function() {
+                if (ours) { stepAside(); parked = true; return; } // the app's "not on this page"
+                var r = realDetach();
+                setTimeout(ourAttach, 0);
+                return r;
+            };
+            dbg.sendCommand = function(method, params) {
+                var args = Array.prototype.slice.call(arguments);
+                if (method === 'Emulation.setUserAgentOverride' && params && params.userAgent === '' && identity) {
+                    args[1] = overrideParams(); // the app clears mobile emulation: back to desktop Chrome
+                }
+                return realSend.apply(null, args);
+            };
 
-            ses.setPermissionRequestHandler(function(webContents, permission, callback) {
-                callback(false);
+            wc.on('did-start-navigation', function(navEv, legacyUrl, legacyInPlace, legacyIsMain) {
+                var isMain = navEv && typeof navEv.isMainFrame === 'boolean' ? navEv.isMainFrame : legacyIsMain;
+                if (!isMain) return;
+                var url = (navEv && navEv.url) || legacyUrl;
+                if (externalHost(url)) { parked = false; ourAttach(); }
+                else if (ours && /^https?:/i.test(url)) stepAside(); // the app's own pages: hands off
             });
+            setTimeout(ourAttach, 0);
+        }
+
+        // ---- wiring --------------------------------------------------------------
+        function markPreview(ses, partition) {
+            if (!ses || previewSessions.has(ses)) return;
+            previewSessions.add(ses);
+            var id = getIdentity(ses.getUserAgent());
+            ses.setUserAgent(id.ua, id.langs.join(','));
+            hookBeforeSendHeaders(ses);
+            if (preloadPath) {
+                try {
+                    if (typeof ses.registerPreloadScript === 'function') {
+                        ses.registerPreloadScript({ type: 'frame', id: 'claude-browser-fp', filePath: preloadPath });
+                    } else if (typeof ses.setPreloads === 'function') {
+                        ses.setPreloads(ses.getPreloads().concat([preloadPath]));
+                    }
+                } catch (e) { fpLog('preload registration failed: ' + e); }
+            }
+            fpLog('patched preview session ' + partition + ' (preload: ' + !!preloadPath + ')');
+        }
+
+        // The app creates every preview session through fromPartition(); wrapping it
+        // marks the session before the app installs its own handlers on it.
+        var sessionModule = electron.session;
+        var origFromPartition = sessionModule.fromPartition;
+        sessionModule.fromPartition = function(partition) {
+            var ses = origFromPartition.apply(this, arguments);
+            if (isPreviewPartition(partition)) {
+                try { markPreview(ses, partition); } catch (e) { fpLog('markPreview failed: ' + e); }
+            }
+            return ses;
+        };
+
+        app.on('web-contents-created', function(ev, wc) {
+            var ses;
+            try { ses = wc.session; } catch (_) { return; }
+            if (!ses || !previewSessions.has(ses)) return;
+            try { if (identity && wc.getUserAgent() !== identity.ua) wc.setUserAgent(identity.ua); } catch (_) {}
+            try { manageDebugger(wc); } catch (e) { fpLog('manageDebugger failed: ' + e); }
         });
 
+        fpLog('browser fingerprint fix loaded (preload: ' + !!preloadPath + ', page script: ' + !!pageFnSource + ')');
     } catch (e) { try { console.error('[Claude Browser FP Main]', e); } catch (_) {} }
 })();
 // --- CLAUDE BROWSER FP MAIN END ---
@@ -1637,12 +2023,29 @@ function syntaxError(code, isModule) {
     return r.status === 0 ? null : (r.stderr || '').trim().split('\n').slice(0, 6).join(' | ') || 'exit ' + r.status;
 }
 
+// What the optional browser fingerprint fix assumes about Claude's own code. The
+// fix fails safe when one of these stops being true (it just does less), so
+// patch.ps1 warns instead, and a Claude update that breaks one is noticed.
+// - previewSessions: the built-in browser's sessions are made by
+//   session.fromPartition() with a "launch-preview-" partition name.
+// - uaReset: Claude's browser tools end mobile emulation with
+//   Emulation.setUserAgentOverride {userAgent:""}, which the fix turns back into
+//   its desktop override. 'unused' (no override at all) is fine too.
+function checkAssumptions(buffers) {
+    const has = (b, s) => b.includes(s, 0, 'latin1');
+    const previewSessions = buffers.some(b => has(b, 'launch-preview-') && has(b, 'fromPartition('));
+    const overriding = buffers.filter(b => has(b, 'Emulation.setUserAgentOverride'));
+    const uaReset = overriding.length === 0 ? 'unused'
+        : overriding.some(b => has(b, '{userAgent:""}')) ? 'ok' : 'changed';
+    return { previewSessions, uaReset };
+}
+
 function patchArchive(source, dest, rendererPayload, mainPayload) {
     const started = Date.now();
     const report = {
         ok: true, mainEntry: DEFAULT_MAIN, main: 'missing',
         injected: [], alreadyPatched: [], skipped: [], notUtf8: [], unpacked: [],
-        files: 0, bytes: 0, seconds: 0
+        files: 0, bytes: 0, seconds: 0, assumptions: null
     };
     const src = fs.openSync(source, 'r');
     let out = null;
@@ -1666,6 +2069,8 @@ function patchArchive(source, dest, rendererPayload, mainPayload) {
         }
 
         report.unpacked = archive.unpacked.filter(k => k.startsWith(BUILD_DIR) && k.endsWith('.js'));
+        report.assumptions = checkAssumptions(archive.files
+            .filter(f => f.key.startsWith(BUILD_DIR) && f.key.endsWith('.js')).map(read));
         const edits = new Map();
         for (const f of archive.files) {
             if (!f.key.startsWith(BUILD_DIR) || !f.key.endsWith('.js')) continue;
@@ -1747,7 +2152,7 @@ function asciiJson(value) {
     return JSON.stringify(value).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
-module.exports = { patchArchive, readArchive, verifyArchive, encodeHeader, integrityOf, inject, decodeUtf8 };
+module.exports = { patchArchive, checkAssumptions, readArchive, verifyArchive, encodeHeader, integrityOf, inject, decodeUtf8 };
 
 if (require.main === module) {
     // Usage: node asar-patch.cjs <source.asar> <dest.asar> <renderer-payload.js> <main-payload.js>
@@ -2118,6 +2523,43 @@ function Resolve-BrowserFp {
     }
 
     return Get-BrowserFpConfig
+}
+
+$script:BrowserFpPreloadFile = Join-Path $global:RtlStateDir 'fp-preload.js'
+
+# Writes the preview-session preload into the locked state dir and returns its
+# SHA-256 (lowercase hex), which the main payload checks before loading it.
+# Returns $null (fix runs without the renderer part) if the file can't be
+# written safely; never throws, so it can't roll back the rest of the patch.
+function Write-BrowserFpPreload {
+    try {
+        if (-not (Protect-RtlStateDir)) { Write-Warn 'Browser fingerprint preload skipped: state dir not secured.'; return $null }
+        Remove-PlantedFile $script:BrowserFpPreloadFile
+        if (Test-Path -LiteralPath $script:BrowserFpPreloadFile) {
+            Write-Warn 'Browser fingerprint preload skipped: could not replace the existing file.'
+            return $null
+        }
+        $bytes = (New-Object System.Text.UTF8Encoding $false).GetBytes($BROWSER_FP_PRELOAD_CODE)
+        [System.IO.File]::WriteAllBytes($script:BrowserFpPreloadFile, $bytes)
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = $sha.ComputeHash($bytes) } finally { $sha.Dispose() }
+        Write-Log "Browser fingerprint preload written to $($script:BrowserFpPreloadFile)"
+        return (($hash | ForEach-Object { $_.ToString('x2') }) -join '')
+    } catch {
+        Write-Warn "Browser fingerprint preload skipped: $($_.Exception.Message)"
+        return $null
+    }
+}
+
+function Remove-BrowserFpPreload {
+    try {
+        if (Test-Path -LiteralPath $script:BrowserFpPreloadFile) {
+            Remove-Item -LiteralPath $script:BrowserFpPreloadFile -Force -ErrorAction Stop
+            Write-Log 'Browser fingerprint preload removed.'
+        }
+    } catch {
+        Write-Warn "Could not remove $($script:BrowserFpPreloadFile): $($_.Exception.Message)"
+    }
 }
 
 function Set-BrowserFpMenu {
@@ -4024,17 +4466,20 @@ function Install-PatchCore {
         }
         $RendererInjection = $RTL_INJECTION_CODE.Replace('__RTL_CUSTOM_FONT__', $FontCfg.Name).Replace('__RTL_CUSTOM_FONT_SCOPE__', $FontCfg.Scope)
 
-        # Optional browser fingerprint fix: when enabled, append the FP renderer
-        # payload to the RTL renderer payload (runs in the same IIFE injection) and
-        # append the FP main payload to the RTL main payload. When disabled, the
-        # renderer payload's __BROWSER_FP_ENABLED__ placeholder stays as-is and
-        # the guard bails out immediately.
+        # Optional browser fingerprint fix: append the FP main payload to the main
+        # payload, and write its preview-session preload to the admin-only state
+        # dir. The preload's hash is spliced into the main payload, which refuses
+        # to load a preload that doesn't match. Off: the preload is removed.
         $BrowserFpState = Resolve-BrowserFp
         $MainInjection = $MAIN_INJECTION_CODE
         if ($BrowserFpState -eq 'on') {
             Write-Success 'Browser fingerprint fix enabled (preview browser mimics real Chrome; disable with -FixBrowserFingerprint off)'
-            $RendererInjection = $RendererInjection + "`n" + $BROWSER_FP_RENDERER_CODE.Replace("'__BROWSER_FP_ENABLED__'", "'on'")
-            $MainInjection = $MainInjection + "`n" + $BROWSER_FP_MAIN_CODE
+            $FpMain = $BROWSER_FP_MAIN_CODE
+            $PreloadHash = Write-BrowserFpPreload
+            if ($PreloadHash) { $FpMain = $FpMain.Replace('__BROWSER_FP_PRELOAD_SHA256__', $PreloadHash) }
+            $MainInjection = $MainInjection + "`n" + $FpMain
+        } else {
+            Remove-BrowserFpPreload
         }
 
         # Direct edit, no extraction: the helper streams every untouched entry across,
@@ -4078,6 +4523,19 @@ function Install-PatchCore {
         $InjectedCount = @($Report.injected).Count
         if ($InjectedCount -gt 0) { Write-Success "Injected RTL JS logic into $InjectedCount file(s)." }
         else { Write-Warn "Renderer JS files already patched or not found." }
+        # The fingerprint fix relies on how this Claude version builds its built-in
+        # browser; it fails safe (does less) when that changes, so say so here.
+        if ($BrowserFpState -eq 'on' -and $Report.assumptions) {
+            if (-not $Report.assumptions.previewSessions) {
+                Write-Warn "Browser fingerprint fix: this Claude version no longer creates its built-in browser the way the fix expects ('launch-preview-' sessions). The fix will likely do nothing until the patcher is updated."
+            }
+            if ($Report.assumptions.uaReset -eq 'changed') {
+                Write-Warn "Browser fingerprint fix: Claude's browser tools now reset the user agent differently. While they are in use the built-in browser may show its own Electron identity."
+            }
+            if ($Report.assumptions.previewSessions -and $Report.assumptions.uaReset -ne 'changed') {
+                Write-Log "Browser fingerprint fix: this Claude version matches what the fix expects."
+            }
+        }
         Write-Log ("ASAR rewritten and verified in {0:N1}s ({1} entries, {2:N1} MB)." -f $Report.seconds, $Report.files, ($Report.bytes / 1MB))
 
         if (-not (Test-FileValid -Path $TmpAsarPath -Type 'asar')) {
@@ -4549,6 +5007,7 @@ function Restore-Patch {
     # re-install on next logon (#14). Skip on the in-patch rollback path.
     if (-not $IsRollback) {
         Uninstall-AutoUpdateTask
+        if (-not $Aborted) { Remove-BrowserFpPreload }
     }
 
     Start-ClaudeServices

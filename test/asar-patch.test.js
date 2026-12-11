@@ -112,6 +112,23 @@ test('injects renderer and main payloads, leaves everything else byte-identical'
     assert.strictEqual(after.header.files['.vite'].files.build.files['mainWindow.js'].integrity.blockSize, 16);
 });
 
+test('reports whether Claude still matches what the fingerprint fix assumes', t => {
+    const B = (s) => Buffer.from(s, 'latin1');
+    const preview = B('let s=t.session.fromPartition(`launch-preview-${id}`);');
+    const tools = B('d.sendCommand("Emulation.setUserAgentOverride",e?{userAgent:a}:{userAgent:""})');
+    assert.deepStrictEqual(asar.checkAssumptions([preview, tools]), { previewSessions: true, uaReset: 'ok' });
+    assert.deepStrictEqual(asar.checkAssumptions([B('fromPartition(x)'), B('"launch-preview-"')]),
+        { previewSessions: false, uaReset: 'unused' }, 'both strings must be in one file');
+    assert.deepStrictEqual(asar.checkAssumptions([preview, B('sendCommand("Emulation.setUserAgentOverride",{userAgent:null})')]),
+        { previewSessions: true, uaReset: 'changed' });
+
+    const dir = tmpDir(t);
+    const src = path.join(dir, 'app.asar');
+    buildArchive(src);
+    const r = asar.patchArchive(src, path.join(dir, 'out.asar'), RENDERER, MAIN);
+    assert.deepStrictEqual(r.assumptions, { previewSessions: false, uaReset: 'unused' });
+});
+
 test('re-running on a patched archive changes nothing', t => {
     const dir = tmpDir(t);
     const a = path.join(dir, 'a.asar'), b = path.join(dir, 'b.asar'), c = path.join(dir, 'c.asar');
