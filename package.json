@@ -1,0 +1,10 @@
+{
+  "name": "claude-hebrew-unlock",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Chrome extension that unlocks Anthropic's own hidden Hebrew UI on claude.ai",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "license": "MIT"
+}

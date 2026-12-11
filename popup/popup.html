@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <title>Claude עברית</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="../icons/icon-48.png" alt="" width="32" height="32">
+    <h1>Claude עברית</h1>
+  </header>
+
+  <fieldset id="modes">
+    <legend>שפת הממשק של claude.ai</legend>
+
+    <label class="option">
+      <input type="radio" name="mode" value="auto">
+      <span>
+        <strong>עברית אוטומטית</strong>
+        <small>האתר נפתח בעברית ומימין לשמאל בכל כניסה.</small>
+      </span>
+    </label>
+
+    <label class="option">
+      <input type="radio" name="mode" value="menu">
+      <span>
+        <strong>רק להוסיף לרשימת השפות</strong>
+        <small>עברית מופיעה בבורר השפות של Claude (תפריט החשבון ← שפה), ואתם בוחרים בה בעצמכם. אם הדפדפן מוגדר לעברית, Claude עשוי לבחור בה לבד.</small>
+      </span>
+    </label>
+
+    <label class="option">
+      <input type="radio" name="mode" value="off">
+      <span>
+        <strong>כבוי (חזרה לאנגלית)</strong>
+        <small>האתר חוזר לשפה שהייתה בו קודם.</small>
+      </span>
+    </label>
+  </fieldset>
+
+  <p id="status" role="status" aria-live="polite"></p>
+
+  <p class="note">
+    התרגום הוא התרגום הרשמי של Anthropic, שכבר נמצא ב-claude.ai ורק מוסתר.
+    התוסף לא שולח שום מידע לשום מקום ולא משנה דבר בחשבון שלכם.
+    לשוניות claude.ai פתוחות נטענות מחדש אוטומטית כשמשנים את ההגדרה.
+  </p>
+
+  <script src="popup.js"></script>
+</body>
+</html>
