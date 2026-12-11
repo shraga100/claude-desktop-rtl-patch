@@ -12,7 +12,8 @@
       5. Checks src/asar-patch.cjs (ASCII only, `node --check`, no here-string
          terminator) and splices it between the CLAUDE RTL ASAR HELPER START/END
          markers inside patch.ps1's $ASAR_HELPER_CODE here-string.
-      6. Does the same for the browser fingerprint preload/main payloads.
+      6. Does the same for the browser fingerprint preload/main payloads and for
+         src/hebrew-ui.js (between the CLAUDE HEBREW UI START/END markers).
       7. Writes patch.ps1 back as UTF-8 (no BOM), LF line endings.
 
     After running this you MUST re-sign:  tools/sign-release.ps1
@@ -32,9 +33,10 @@ $payPath        = Join-Path $repoRoot 'src\rtl-payload.js'
 $helperPath     = Join-Path $repoRoot 'src\asar-patch.cjs'
 $fpPreloadPath  = Join-Path $repoRoot 'src\browser-fp-preload.js'
 $fpMainPath     = Join-Path $repoRoot 'src\browser-fp-main.js'
+$hebrewUiPath   = Join-Path $repoRoot 'src\hebrew-ui.js'
 $patchPath      = Join-Path $repoRoot 'patch.ps1'
 
-foreach ($p in @($corePath, $payPath, $helperPath, $fpPreloadPath, $fpMainPath, $patchPath)) {
+foreach ($p in @($corePath, $payPath, $helperPath, $fpPreloadPath, $fpMainPath, $hebrewUiPath, $patchPath)) {
     if (-not (Test-Path $p)) { Write-Host "Missing: $p" -ForegroundColor Red; exit 1 }
 }
 
@@ -134,6 +136,24 @@ if (-not [regex]::IsMatch($updated, $fpMainPattern)) {
 }
 $fpMainEvaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) $fpMainBlock }
 $updated = [regex]::Replace($updated, $fpMainPattern, $fpMainEvaluator, [System.Text.RegularExpressions.RegexOptions]::Singleline)
+
+# Hebrew interface renderer snippet (appended to the renderer payload at patch time).
+$hebrewUi = (Read-Lf $hebrewUiPath).TrimEnd("`n")
+if ($hebrewUi -match '[^\x00-\x7F]') {
+    Write-Host "src/hebrew-ui.js contains non-ASCII characters - aborting." -ForegroundColor Red; exit 1
+}
+if ($hebrewUi -match "(?m)^'@") {
+    Write-Host "src/hebrew-ui.js has a line starting with '@ - aborting." -ForegroundColor Red; exit 1
+}
+& node --check $hebrewUiPath
+if (-not $?) { Write-Host "node --check failed on src/hebrew-ui.js - aborting." -ForegroundColor Red; exit 1 }
+$hebrewUiBlock = "// --- CLAUDE HEBREW UI START ---`n" + $hebrewUi + "`n// --- CLAUDE HEBREW UI END ---"
+$hebrewUiPattern = '(?s)// --- CLAUDE HEBREW UI START ---.*?// --- CLAUDE HEBREW UI END ---'
+if (-not [regex]::IsMatch($updated, $hebrewUiPattern)) {
+    Write-Host "HEBREW UI markers not found in patch.ps1" -ForegroundColor Red; exit 1
+}
+$hebrewUiEvaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) $hebrewUiBlock }
+$updated = [regex]::Replace($updated, $hebrewUiPattern, $hebrewUiEvaluator, [System.Text.RegularExpressions.RegexOptions]::Singleline)
 
 # Sanity guard: never write a suspiciously small file (protects against any
 # upstream failure that could otherwise truncate patch.ps1).

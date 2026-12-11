@@ -13,7 +13,9 @@ param(
     [string]$CustomFont,
     [string]$CustomFontScope,
     [Alias('BrowserFP')]
-    [string]$FixBrowserFingerprint
+    [string]$FixBrowserFingerprint,
+    [Alias('Hebrew')]
+    [string]$HebrewUi
 )
 
 # Env-var fallback for `irm | iex` invocations where param binding is not possible.
@@ -22,6 +24,7 @@ if (-not $CustomFont -and $env:CLAUDE_RTL_CUSTOM_FONT) { $CustomFont = $env:CLAU
 if (-not $CustomFont -and $env:CLAUDE_RTL_ARABIC_FONT) { $CustomFont = $env:CLAUDE_RTL_ARABIC_FONT }
 if (-not $CustomFontScope -and $env:CLAUDE_RTL_CUSTOM_FONT_SCOPE) { $CustomFontScope = $env:CLAUDE_RTL_CUSTOM_FONT_SCOPE }
 if (-not $FixBrowserFingerprint -and $env:CLAUDE_RTL_BROWSER_FP) { $FixBrowserFingerprint = $env:CLAUDE_RTL_BROWSER_FP }
+if (-not $HebrewUi -and $env:CLAUDE_RTL_HEBREW_UI) { $HebrewUi = $env:CLAUDE_RTL_HEBREW_UI }
 
 # Passed as a PARAMETER, not an env var: env vars don't survive the UAC elevation
 # boundary. Mirror it into the env var the rest of the script reads.
@@ -39,12 +42,13 @@ if (-not $IsAdmin) {
     # boundary), so stage them in HKCU -- shared with the elevated same-user child,
     # which consumes and deletes them. HKCU is standard-user-writable, so the staged
     # values are treated as UNTRUSTED and sanitized before they touch the payload.
-    if ($CustomFont -or $CustomFontScope -or $FixBrowserFingerprint) {
+    if ($CustomFont -or $CustomFontScope -or $FixBrowserFingerprint -or $HebrewUi) {
         try {
             New-Item -Path 'HKCU:\Software\ClaudeRtlPatch' -Force | Out-Null
             if ($CustomFont)      { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'CustomFontPending' -Value $CustomFont }
             if ($CustomFontScope) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'CustomFontScopePending' -Value $CustomFontScope }
             if ($FixBrowserFingerprint) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'BrowserFpPending' -Value $FixBrowserFingerprint }
+            if ($HebrewUi) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'HebrewUiPending' -Value $HebrewUi }
         } catch {
             Write-Host "Could not stage -CustomFont for the elevated run: $($_.Exception.Message)" -ForegroundColor Yellow
         }
@@ -1101,6 +1105,326 @@ $MAIN_INJECTION_CODE = @'
     } catch (e) { try { console.error('[Claude RTL Main]', e); } catch (_) {} }
 })();
 // --- CLAUDE RTL MAIN PATCH END ---
+'@
+
+# OPTIONAL HEBREW INTERFACE
+# claude.ai ships Anthropic's own Hebrew UI catalog but leaves "he" out of the
+# language menu. This renderer snippet adds it (and in 'auto' mode switches the
+# interface to Hebrew once) from the page's MAIN world. Source: src/hebrew-ui.js,
+# spliced in by tools/build-payload.ps1. Appended to the renderer payload; the
+# mode placeholder is replaced at patch time.
+$HEBREW_UI_CODE = @'
+// --- CLAUDE HEBREW UI START ---
+// Hebrew interface (optional, -HebrewUi menu|auto).
+// claude.ai already ships Anthropic's own Hebrew UI catalog (/i18n/s/he.json) and
+// lists "he" as an RTL locale; only the language picker leaves it out. The picker
+// offers the base locales plus GrowthBook dynamic config "witty_scone_main"
+// ("released"), which arrives in GET /edge-api/bootstrap/<org>/app_start. This
+// adds "he" to that list in the page's MAIN world, so Hebrew can be picked, and
+// in "auto" mode switches the interface to Hebrew once. No translation is shipped.
+//
+// The server refuses "he" as the account locale (PUT /api/account_profile -> 400),
+// and the picker only switches when that save succeeds. So that one request (a
+// locale-only change to "he") is answered in the page: the profile is read (GET)
+// and handed back with locale "he"; nothing is written to the account. The choice
+// lives in claude.ai's localStorage (spa:locale). While it is Hebrew, the account
+// locale in the bootstrap is reported as "he" too, or the app would switch back to
+// the account's language on load.
+//
+// Prepended to the renderer bundles with the RTL payload. Only the claude.ai top
+// frame of a preload with require('electron') acts; everywhere else this is a no-op.
+// On any doubt the original response is handed back untouched (English stays).
+// KEEP THIS FILE ASCII-ONLY: it is embedded in patch.ps1.
+;(function () {
+    'use strict';
+
+    /*HEBREW-UI-BEGIN*/
+    function claudeHebrewUi(cfg) {
+        'use strict';
+        var LOCALE = 'he';
+        var LS_APPLIED = 'claude-rtl-patch:hebrew-ui-applied';
+        var LS_PREV = 'claude-rtl-patch:hebrew-ui-prev';
+        var SPA_LOCALE = 'spa:locale';
+        var SPA_SOURCE = 'spa:locale-source';
+        var BOOTSTRAP_PATH = /^\/edge-api\/bootstrap\/[^\/]+\/app_start$/;
+        var PROFILE_PATH = '/api/account_profile';
+
+        // ---- pure helpers (unit-tested) ------------------------------------------
+        function normalizeMode(m) { return m === 'auto' || m === 'menu' ? m : 'off'; }
+
+        // Locale codes in <meta name="i18n-catalogs" data-i18n-catalogs="de-DE:a.b,he:c.d">.
+        function parseCatalogLocales(attr) {
+            var out = [];
+            if (typeof attr !== 'string') return out;
+            var parts = attr.split(',');
+            for (var i = 0; i < parts.length; i++) {
+                var m = /^([\w-]+):[\w-]+\.[\w-]+$/.exec(parts[i].trim());
+                if (m) out.push(m[1]);
+            }
+            return out;
+        }
+
+        function isBootstrapUrl(url, base) {
+            try {
+                var u = new URL(String(url), base || 'https://claude.ai/');
+                return u.hostname === 'claude.ai' && BOOTSTRAP_PATH.test(u.pathname);
+            } catch (_) { return false; }
+        }
+
+        // A "released locales" list always carries the base locales.
+        function isReleasedList(v) {
+            if (!Array.isArray(v) || v.indexOf('en-US') < 0 || v.indexOf('de-DE') < 0) return false;
+            for (var i = 0; i < v.length; i++) if (typeof v[i] !== 'string') return false;
+            return true;
+        }
+
+        // Adds the locale to every "released" list: defaultValue, rule force values
+        // and rule variations, so a targeting rule cannot hide it again.
+        function addLocaleToFeatures(features, locale) {
+            var res = { found: 0, changed: 0 };
+            if (!features || typeof features !== 'object') return res;
+            function visit(v) {
+                if (v && typeof v === 'object' && isReleasedList(v.released)) {
+                    res.found++;
+                    if (v.released.indexOf(locale) < 0) { v.released.push(locale); res.changed++; }
+                }
+            }
+            var keys = Object.keys(features);
+            for (var i = 0; i < keys.length; i++) {
+                var f = features[keys[i]];
+                if (!f || typeof f !== 'object') continue;
+                visit(f.defaultValue);
+                if (Array.isArray(f.rules)) {
+                    for (var j = 0; j < f.rules.length; j++) {
+                        var r = f.rules[j];
+                        if (!r || typeof r !== 'object') continue;
+                        visit(r.force);
+                        if (Array.isArray(r.variations)) r.variations.forEach(visit);
+                    }
+                }
+            }
+            return res;
+        }
+
+        function findFeatures(payload) {
+            if (!payload || typeof payload !== 'object') return null;
+            var gb = payload.org_growthbook;
+            if (gb && gb.features && typeof gb.features === 'object') return gb.features;
+            var keys = Object.keys(payload); // fallback if the key is renamed
+            for (var i = 0; i < keys.length; i++) {
+                var v = payload[keys[i]];
+                if (v && typeof v === 'object' && v.features && typeof v.features === 'object') return v.features;
+            }
+            return null;
+        }
+
+        // opts: { catalogs: [..] | null, localChoice: 'he'|other|null }.
+        // Returns { text, changed, reason }; text is the original when unchanged.
+        function rewriteBootstrapText(text, opts) {
+            opts = opts || {};
+            function same(reason) { return { text: text, changed: false, reason: reason }; }
+            if (typeof text !== 'string' || text.indexOf('"released"') < 0) return same('no-released');
+            if (Array.isArray(opts.catalogs) && opts.catalogs.indexOf(LOCALE) < 0) return same('no-catalog');
+            var payload;
+            try { payload = JSON.parse(text); } catch (_) { return same('bad-json'); }
+            var r = addLocaleToFeatures(findFeatures(payload), LOCALE);
+            if (!r.found) return same('no-feature');
+            var localeChanged = false;
+            if (opts.localChoice === LOCALE && typeof payload.locale === 'string' && payload.locale !== LOCALE) {
+                payload.locale = LOCALE;
+                localeChanged = true;
+            }
+            if (!r.changed && !localeChanged) return same('already');
+            return { text: JSON.stringify(payload), changed: true, reason: 'ok' };
+        }
+
+        // localStorage writes before claude.ai's first-paint script picks a locale.
+        // "auto" switches to Hebrew ONCE (remembering the previous choice); after
+        // that the user's own pick in the language menu is respected.
+        function planLocaleStorage(mode, ls) {
+            var plan = { set: {}, remove: [] };
+            function get(k) { return ls && typeof ls[k] === 'string' ? ls[k] : null; }
+            if (mode === 'auto' && get(LS_APPLIED) !== '1') {
+                plan.set[LS_PREV] = JSON.stringify({ locale: get(SPA_LOCALE), source: get(SPA_SOURCE) });
+                plan.set[LS_APPLIED] = '1';
+                plan.set[SPA_LOCALE] = LOCALE;
+                plan.set[SPA_SOURCE] = 'user_choice';
+            }
+            return plan;
+        }
+
+        function isProfileUrl(url, base) {
+            try {
+                var u = new URL(String(url), base || 'https://claude.ai/');
+                return u.hostname === 'claude.ai' && u.pathname === PROFILE_PATH;
+            } catch (_) { return false; }
+        }
+
+        // True for a profile update that sets the locale to Hebrew and nothing else.
+        function isLocaleOnlyUpdate(method, bodyText) {
+            var m = String(method || '').toUpperCase();
+            if ((m !== 'PUT' && m !== 'PATCH') || typeof bodyText !== 'string') return false;
+            var body;
+            try { body = JSON.parse(bodyText); } catch (_) { return false; }
+            if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+            var keys = Object.keys(body);
+            return keys.length === 1 && keys[0] === 'locale' && body.locale === LOCALE;
+        }
+
+        // The profile JSON with locale "he", or null if it is not a JSON object.
+        function profileWithLocale(text) {
+            try {
+                var p = JSON.parse(text);
+                if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+                p.locale = LOCALE;
+                return JSON.stringify(p);
+            } catch (_) { return null; }
+        }
+
+        var api = {
+            LOCALE: LOCALE, LS_APPLIED: LS_APPLIED, LS_PREV: LS_PREV, SPA_LOCALE: SPA_LOCALE, SPA_SOURCE: SPA_SOURCE,
+            normalizeMode: normalizeMode, parseCatalogLocales: parseCatalogLocales, isBootstrapUrl: isBootstrapUrl,
+            isReleasedList: isReleasedList, addLocaleToFeatures: addLocaleToFeatures, findFeatures: findFeatures,
+            rewriteBootstrapText: rewriteBootstrapText, planLocaleStorage: planLocaleStorage,
+            isProfileUrl: isProfileUrl, isLocaleOnlyUpdate: isLocaleOnlyUpdate, profileWithLocale: profileWithLocale
+        };
+        if (cfg && cfg.exportOnly) return api;
+
+        // ---- page wiring (claude.ai MAIN world) -------------------------------------
+        try {
+            if (typeof window === 'undefined' || window.top !== window) return;
+            if (location.hostname !== 'claude.ai' || typeof window.fetch !== 'function') return;
+            if (window.__claudeRtlHebrewUi) return;
+            Object.defineProperty(window, '__claudeRtlHebrewUi', { value: true });
+        } catch (_) { return; }
+        var mode = normalizeMode(cfg && cfg.mode);
+        if (mode === 'off') return;
+
+        var store = null;
+        try { store = window.localStorage; } catch (_) {}
+        function lsGet(k) { try { return store ? store.getItem(k) : null; } catch (_) { return null; } }
+
+        try {
+            if (store) {
+                var plan = planLocaleStorage(mode, {
+                    'claude-rtl-patch:hebrew-ui-applied': lsGet(LS_APPLIED),
+                    'spa:locale': lsGet(SPA_LOCALE), 'spa:locale-source': lsGet(SPA_SOURCE)
+                });
+                Object.keys(plan.set).forEach(function (k) { store.setItem(k, plan.set[k]); });
+                plan.remove.forEach(function (k) { store.removeItem(k); });
+            }
+        } catch (_) {}
+
+        function catalogs() {
+            try {
+                var m = document.querySelector('meta[name="i18n-catalogs"]');
+                return m ? parseCatalogLocales(m.getAttribute('data-i18n-catalogs') || '') : null;
+            } catch (_) { return null; }
+        }
+
+        function rewrite(text) {
+            return rewriteBootstrapText(text, { catalogs: catalogs(), localChoice: lsGet(SPA_LOCALE) });
+        }
+
+        var nativeFetch = window.fetch;
+        function patchResponse(resp) {
+            try {
+                if (!resp || !resp.ok) return resp;
+                var type = resp.headers.get('content-type') || '';
+                if (type && !/json/i.test(type)) return resp;
+                return resp.clone().text().then(function (text) {
+                    var r = rewrite(text);
+                    if (!r.changed) return resp;
+                    var h = new Headers(resp.headers);
+                    h.delete('content-length');
+                    h.delete('content-encoding');
+                    var out = new Response(r.text, { status: resp.status, statusText: resp.statusText, headers: h });
+                    try {
+                        Object.defineProperty(out, 'url', { value: resp.url });
+                        Object.defineProperty(out, 'redirected', { value: resp.redirected });
+                    } catch (_) {}
+                    return out;
+                }, function () { return resp; });
+            } catch (_) { return resp; }
+        }
+
+        function reqUrl(input) {
+            try {
+                if (typeof input === 'string') return input;
+                if (input instanceof URL) return input.href;
+                if (input && typeof input.url === 'string') return input.url;
+            } catch (_) {}
+            return '';
+        }
+        function reqMethod(input, init) {
+            try { return String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase(); }
+            catch (_) { return 'GET'; }
+        }
+
+        function hebrewAvailable() {
+            var c = catalogs();
+            return c === null || c.indexOf(LOCALE) >= 0;
+        }
+
+        // Answers the picker's "save Hebrew" request in the page (see isLocaleOnlyUpdate);
+        // on any trouble the real request goes out and the app reports its own error.
+        function answerLocaleUpdate(self, args, url, init) {
+            var real = function () { return nativeFetch.apply(self, args); };
+            try {
+                var h = new Headers(init.headers || undefined);
+                h.delete('content-type');
+                return nativeFetch.call(self, url, { method: 'GET', headers: h, credentials: init.credentials || 'same-origin' })
+                    .then(function (res) {
+                        if (!res.ok) return real();
+                        return res.text().then(function (text) {
+                            var body = profileWithLocale(text);
+                            return body === null ? real()
+                                : new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+                        });
+                    }, real);
+            } catch (_) { return real(); }
+        }
+
+        var wrapped = function fetch(input, init) {
+            try {
+                if (init && typeof init.body === 'string' && isLocaleOnlyUpdate(reqMethod(input, init), init.body) &&
+                        isProfileUrl(reqUrl(input), location.href) && hebrewAvailable()) {
+                    return answerLocaleUpdate(this, arguments, reqUrl(input), init);
+                }
+            } catch (_) {}
+            var p = nativeFetch.apply(this, arguments);
+            try {
+                if (reqMethod(input, init) === 'GET' && isBootstrapUrl(reqUrl(input), location.href)) {
+                    return p.then(patchResponse);
+                }
+            } catch (_) {}
+            return p;
+        };
+        try { Object.defineProperty(wrapped, 'toString', { value: function () { return nativeFetch.toString(); } }); } catch (_) {}
+        window.fetch = wrapped;
+    }
+    /*HEBREW-UI-END*/
+
+    // No module.exports here on purpose: this text is also prepended to main-process
+    // CommonJS chunks, whose exports must never be touched. The unit tests evaluate
+    // the function between the HEBREW-UI markers instead.
+    try {
+        if (typeof window === 'undefined' || typeof require !== 'function') return;
+        if (window.__claudeRtlHebrewUiPreload) return; // once per window, like the RTL payload
+        window.__claudeRtlHebrewUiPreload = true;
+        if (window.top !== window || location.hostname !== 'claude.ai') return;
+        var cfg = { mode: '__HEBREW_UI_MODE__' };
+        if (cfg.mode.indexOf('__') === 0) return; // unreplaced placeholder: stay off
+        var electron = require('electron');
+        if (process.contextIsolated === false) { claudeHebrewUi(cfg); return; }
+        if (electron.contextBridge && typeof electron.contextBridge.executeInMainWorld === 'function') {
+            electron.contextBridge.executeInMainWorld({ func: claudeHebrewUi, args: [cfg] });
+        } else if (electron.webFrame) {
+            electron.webFrame.executeJavaScript('(' + claudeHebrewUi.toString() + ')(' + JSON.stringify(cfg) + ')');
+        }
+    } catch (e) { try { console.error('[Claude Hebrew UI]', e); } catch (_) {} }
+})();
+// --- CLAUDE HEBREW UI END ---
 '@
 
 # OPTIONAL BROWSER FINGERPRINT FIX
@@ -2475,6 +2799,61 @@ function Set-CustomFontMenu {
     if ($apply -ne 'n' -and $apply -ne 'N') {
         try { Install-Patch } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
     }
+}
+
+# OPTIONAL HEBREW INTERFACE
+# -----------------------------------------------------------------------------
+# Unlocks Anthropic's own Hebrew translation of the Claude interface (see
+# $HEBREW_UI_CODE). Off by default. State: 'off', 'menu' (Hebrew is listed in
+# Claude's language menu) or 'auto' (also switches the interface to Hebrew once;
+# picking another language in that menu afterwards is respected).
+$script:HebrewUiFile = Join-Path $global:RtlStateDir 'hebrew-ui.txt'
+
+# Maps a user value to 'off' / 'menu' / 'auto', or $null if unrecognized.
+function ConvertTo-HebrewUiState([string]$val) {
+    if (-not $val) { return $null }
+    switch ($val.Trim().ToLowerInvariant()) {
+        { $_ -in 'auto', 'on', 'true', '1', 'yes', 'he' } { return 'auto' }
+        { $_ -in 'menu', 'list', 'picker' } { return 'menu' }
+        { $_ -in 'off', 'false', '0', 'no', 'none' } { return 'off' }
+    }
+    return $null
+}
+
+function Get-HebrewUiConfig {
+    if (Test-Path $script:HebrewUiFile) {
+        try {
+            $state = ConvertTo-HebrewUiState ([System.IO.File]::ReadAllText($script:HebrewUiFile))
+            if ($state) { return $state }
+        } catch { }
+    }
+    return 'off'
+}
+
+function Save-HebrewUiConfig([string]$state) {
+    if (-not (Test-Path $global:RtlStateDir)) { New-Item -ItemType Directory -Path $global:RtlStateDir -Force | Out-Null }
+    [System.IO.File]::WriteAllText($script:HebrewUiFile, $state, [System.Text.UTF8Encoding]::new($false))
+}
+
+function Resolve-HebrewUi {
+    $val = $script:HebrewUi
+    if (-not $val) {
+        try {
+            $val = (Get-ItemProperty -Path $script:CustomFontStageKey -Name 'HebrewUiPending' -ErrorAction Stop).HebrewUiPending
+        } catch { $val = $null }
+    }
+    Remove-ItemProperty -Path $script:CustomFontStageKey -Name 'HebrewUiPending' -ErrorAction SilentlyContinue
+
+    if ($val) {
+        $state = ConvertTo-HebrewUiState $val
+        if ($state) {
+            Save-HebrewUiConfig $state
+            Write-Log "Hebrew interface set to '$state' and persisted for future re-patches."
+            return $state
+        }
+        Write-Warn "Ignoring -HebrewUi '$val': must be auto, menu or off."
+    }
+    return Get-HebrewUiConfig
 }
 
 # OPTIONAL BROWSER FINGERPRINT FIX
@@ -4465,6 +4844,15 @@ function Install-PatchCore {
             Write-Success "Custom font enabled: '$($FontCfg.Name)' for $($script:CustomFontScopeDesc[$FontCfg.Scope]) (must be installed on this machine; disable with -CustomFont none)"
         }
         $RendererInjection = $RTL_INJECTION_CODE.Replace('__RTL_CUSTOM_FONT__', $FontCfg.Name).Replace('__RTL_CUSTOM_FONT_SCOPE__', $FontCfg.Scope)
+
+        # Optional Hebrew interface: unlocks Anthropic's own Hebrew UI catalog in the
+        # language menu ('menu'), and in 'auto' also switches to it once.
+        $HebrewUiState = Resolve-HebrewUi
+        if ($HebrewUiState -ne 'off') {
+            $hebrewDesc = if ($HebrewUiState -eq 'auto') { 'switches the interface to Hebrew' } else { 'Hebrew listed in the language menu' }
+            Write-Success "Hebrew interface enabled: $hebrewDesc (disable with -HebrewUi off)"
+            $RendererInjection = $RendererInjection + "`n" + $HEBREW_UI_CODE.Replace("'__HEBREW_UI_MODE__'", "'$HebrewUiState'")
+        }
 
         # Optional browser fingerprint fix: append the FP main payload to the main
         # payload, and write its preview-session preload to the admin-only state
