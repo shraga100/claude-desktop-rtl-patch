@@ -45,51 +45,50 @@ test('firstStrong picks first strong character', () => {
     assert.strictEqual(core.firstStrong('123 456'), null);
 });
 
-test('rtlMajority: majority script decides ambiguous mixed text', () => {
-    // English sentence quoting one Hebrew word -> Latin majority, stays LTR.
-    assert.ok(!core.rtlMajority('The word שלום means hello'));
-    // Hebrew sentence with an embedded English term -> RTL majority.
-    assert.ok(core.rtlMajority('אני כתבתי string אחד בתוך משפט'));
-    assert.ok(!core.rtlMajority('plain english only'));
-    assert.ok(core.rtlMajority('עברית בלבד'));
-    // Digits/punctuation are neutral -- they never vote.
-    assert.ok(core.rtlMajority('123 456 !!! שלום'));
-    assert.ok(!core.rtlMajority('123 456 !!! abc'));
-    assert.ok(!core.rtlMajority(''));
+test('rtlShare: digits and punctuation never vote', () => {
+    assert.strictEqual(core.rtlShare('עברית בלבד'), 1);
+    assert.strictEqual(core.rtlShare('plain english only'), 0);
+    assert.strictEqual(core.rtlShare('123 456 !!! שלום'), 1);
+    assert.strictEqual(core.rtlShare('ab אב'), 0.5);
+    assert.strictEqual(core.rtlShare(''), 0);
 });
 
-test('currency $ is NOT treated as LaTeX', () => {
-    assert.deepStrictEqual(core.findLatexRanges('המחיר הוא $5.99 היום'), []);
-    assert.deepStrictEqual(core.findLatexRanges('עולה $5 עד $10'), []);
-    assert.deepStrictEqual(core.findLatexRanges('costs $20 and $30'), []);
+test('textDir: a Hebrew block that opens in Latin is RTL (what Claude gets wrong)', () => {
+    for (const s of [
+        'React היא ספרייה לבניית ממשקים, והיא פופולרית מאוד.',
+        'https://example.com/docs הוא הקישור לתיעוד המלא.',
+        'config.json הוא קובץ ההגדרות של הפרויקט.',
+        'API חדש לניהול משתמשים',
+        'Note: הציטוט הזה נפתח במילה באנגלית אבל כולו בעברית.',
+    ]) {
+        assert.strictEqual(core.firstStrong(s), 'ltr', 'native rule: ' + s);
+        assert.strictEqual(core.textDir(s), 'rtl', s);
+    }
 });
 
-test('real LaTeX is detected', () => {
-    assert.strictEqual(core.findLatexRanges('זה $x^2$ פה').length, 1);
-    assert.strictEqual(core.findLatexRanges('נוסחה $$\\frac{a}{b}$$ כאן').length, 1);
-    assert.strictEqual(core.findLatexRanges('inline \\(a+b\\) here').length, 1);
-    assert.strictEqual(core.findLatexRanges('block \\[E=mc^2\\] done').length, 1);
+test('textDir: English stays LTR, and Hebrew-first stays RTL', () => {
+    assert.strictEqual(core.textDir('The word שלום means hello'), 'ltr');
+    assert.strictEqual(core.textDir('Run the שלום command, then restart.'), 'ltr');
+    assert.strictEqual(core.textDir('Getting Started'), 'ltr');
+    assert.strictEqual(core.textDir('שלב 2: Deploy to production'), 'rtl');
+    assert.strictEqual(core.textDir('123 + 5'), null);
+    assert.strictEqual(core.textDir(''), null);
 });
 
-test('$$ wins over inner single $', () => {
-    const ranges = core.findLatexRanges('a $$x = 5$$ b');
-    assert.strictEqual(ranges.length, 1);
-    assert.strictEqual('a $$x = 5$$ b'.slice(ranges[0][0], ranges[0][1]), '$$x = 5$$');
-});
-
-test('segmentText splits text and math', () => {
-    const segs = core.segmentText('עברית $x^2$ עוד');
-    assert.strictEqual(segs.length, 3);
-    assert.strictEqual(segs[0].type, 'text');
-    assert.strictEqual(segs[1].type, 'math');
-    assert.strictEqual(segs[1].value, '$x^2$');
-    assert.strictEqual(segs[2].type, 'text');
-});
-
-test('segmentText with no math returns single text segment', () => {
-    const segs = core.segmentText('סתם טקסט עם $5 מחיר');
-    assert.strictEqual(segs.length, 1);
-    assert.strictEqual(segs[0].type, 'text');
+test('textDir: streamed text turns RTL once and does not swing back', () => {
+    const full = 'Claude Desktop, Visual Studio Code, GitHub Actions, Docker וגם עוד הרבה מאוד ' +
+        'כלים אחרים כמו TypeScript ו-Node.js שאנחנו משתמשים בהם כל יום.';
+    let rtl = false, flips = 0;
+    for (let i = 1; i <= full.length; i++) {
+        const now = core.textDir(full.slice(0, i), rtl) === 'rtl';
+        if (now !== rtl) { flips++; rtl = now; }
+    }
+    assert.ok(rtl);
+    assert.strictEqual(flips, 1);
+    // Same text, opposite verdicts, depending on what the block already is.
+    const between = 'abcdefg אבג';
+    assert.strictEqual(core.textDir(between), 'ltr');
+    assert.strictEqual(core.textDir(between, true), 'rtl');
 });
 
 test('cellDir: contains-RTL beats first-strong (header starting with Latin term)', () => {
@@ -134,79 +133,4 @@ test('tableDirFromCells: first column tie-breaks when headers are inconclusive',
 test('stripLeadingLTR drops leading filename then detects RTL', () => {
     const stripped = core.stripLeadingLTR('foo.js שלום עולם');
     assert.strictEqual(core.firstStrong(stripped), 'rtl');
-});
-
-// --- bare numeric / arithmetic isolation (findMathRanges) ---
-
-// Helper: return the isolated substrings for a given input.
-const mathSubs = (s) => core.findMathRanges(s).map(([a, b]) => s.slice(a, b));
-
-test('findMathRanges isolates bare arithmetic inside Hebrew', () => {
-    assert.deepStrictEqual(mathSubs('התוצאה היא 2 + 3 = 5 בסך הכל'), ['2 + 3 = 5']);
-    assert.deepStrictEqual(mathSubs('הטווח הוא 5-3 מעלות'), ['5-3']);
-    assert.deepStrictEqual(mathSubs('נשאר 1/2 מהעוגה'), ['1/2']);
-    assert.deepStrictEqual(mathSubs('הצלחה של 95% מהמשתמשים'), ['95%']);
-    assert.deepStrictEqual(mathSubs('אם x = 10 אז y = 20'), ['x = 10', 'y = 20']);
-    assert.deepStrictEqual(mathSubs('no spaces 2+3=5 here'), ['2+3=5']);
-});
-
-test('findMathRanges keeps a trailing sentence period out of the island', () => {
-    assert.deepStrictEqual(mathSubs('בסך הכל 2 + 3 = 5.'), ['2 + 3 = 5']);
-    assert.deepStrictEqual(mathSubs('כך: 10 / 2 = 5, נכון'), ['10 / 2 = 5']);
-});
-
-test('findMathRanges keeps internal decimals/thousands intact', () => {
-    assert.deepStrictEqual(mathSubs('הסכום 1.5 + 2.5 = 4.0 שקלים'), ['1.5 + 2.5 = 4.0']);
-    assert.deepStrictEqual(mathSubs('יחס 3.14 * 2 בערך'), ['3.14 * 2']);
-});
-
-test('findMathRanges leaves lone numbers / dates / IPs / versions alone', () => {
-    assert.deepStrictEqual(mathSubs('יש לי 5 כלבים'), []);          // lone number
-    assert.deepStrictEqual(mathSubs('ראה עמוד 3 בספר'), []);        // lone number
-    assert.deepStrictEqual(mathSubs('הגרסה היא 1.14271.0.0 כעת'), []); // dotted version, no operator
-    assert.deepStrictEqual(mathSubs('כתובת 192.168.1.1 ברשת'), []); // IP, dots only
-    assert.deepStrictEqual(mathSubs('בשעה 12:30 נתראה'), []);       // time, colon only
-    assert.deepStrictEqual(mathSubs('1. פריט ראשון'), []);          // ordered-list marker
-});
-
-test('findMathRanges leaves currency and Hebrew-glued numbers alone', () => {
-    assert.deepStrictEqual(mathSubs('המחיר $5 + $10 בלבד'), []);    // '$' breaks the run
-    assert.deepStrictEqual(mathSubs('עולה $5.99 היום'), []);        // currency, no operator
-    assert.deepStrictEqual(mathSubs('נפגשנו ב-15 בחודש'), []);      // Hebrew-glued, no whitespace boundary
-});
-
-test('findMathRanges does not swallow surrounding English words', () => {
-    assert.deepStrictEqual(mathSubs('for 2 + 3 apples total'), ['2 + 3']);
-    assert.deepStrictEqual(mathSubs('version 2 of 3 ready'), []);   // no operator between the numbers
-});
-
-test('findMathRanges supports common Unicode operators', () => {
-    assert.deepStrictEqual(mathSubs('שטח 4 × 5 = 20'), ['4 × 5 = 20']); // x multiply, =
-    assert.deepStrictEqual(mathSubs('טמפ\' −5 ≤ 0 מעלות'), ['−5 ≤ 0']); // minus-sign, <=
-});
-
-test('findMathRanges does not cross a newline', () => {
-    assert.deepStrictEqual(mathSubs('שורה 2 + 3\nשורה 4 + 5'), ['2 + 3', '4 + 5']);
-});
-
-test('segmentText isolates bare arithmetic as a math segment', () => {
-    const segs = core.segmentText('עברית 2 + 3 = 5 עוד');
-    assert.strictEqual(segs.length, 3);
-    assert.strictEqual(segs[0].type, 'text');
-    assert.strictEqual(segs[1].type, 'math');
-    assert.strictEqual(segs[1].value, '2 + 3 = 5');
-    assert.strictEqual(segs[2].type, 'text');
-});
-
-test('segmentText: LaTeX wins over an overlapping numeric run', () => {
-    const segs = core.segmentText('נוסחה $x^2 + 1$ סוף');
-    const math = segs.filter((s) => s.type === 'math');
-    assert.strictEqual(math.length, 1);
-    assert.strictEqual(math[0].value, '$x^2 + 1$'); // not split by the inner "+ 1"
-});
-
-test('segmentText still returns single segment for currency-only text (regression)', () => {
-    const segs = core.segmentText('סתם טקסט עם $5 מחיר');
-    assert.strictEqual(segs.length, 1);
-    assert.strictEqual(segs[0].type, 'text');
 });

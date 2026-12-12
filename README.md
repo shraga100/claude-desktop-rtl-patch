@@ -19,20 +19,21 @@ Auto-detects RTL text and aligns direction where it should, without breaking Eng
 ---
 
 > [!IMPORTANT]
-> **Update (July 2026): Claude now ships official RTL support — and the patch has been redesigned to build on top of it.**
+> **Update (December 2026): Claude now handles most RTL text itself, so the patch only fixes what is still wrong.**
 >
-> Anthropic added native RTL rendering to the **Code tab**, and the code for the regular **Chat tab** is already present (currently disabled, likely rolling out soon). This is genuinely good news, and hopefully this patch will become unnecessary altogether before long.
+> Claude's own RTL support covers the Chat and Code tabs, your own messages, the input box, chat titles, code and math. The patch no longer touches any of that.
 >
-> For now, though, the native logic still has real gaps: no per-cell table direction, no handling of mixed-language lines, mixed lists judged by their first item only, no math/LaTeX isolation, and nothing at all for user messages, the input box, or the rest of the UI. The broken window UI on RTL systems is also still not fixed natively — including the preview window it pushes off to the far left.
+> What remains is **Hebrew mixed with English**. Claude picks a direction from the first letter, so a Hebrew sentence that starts with `React` or a link, a list whose first item does, or a table whose first header is `Name`, all come out left-to-right. The patch corrects exactly those blocks. The flipped window layout on RTL systems is also still not fixed natively ([option C](#️-keep-the-layout-ltr-on-hebrewarabic-windows)).
 >
-> The patch has therefore been comprehensively reworked to **merge with Claude's native RTL instead of fighting it**: wherever native support exists it is left untouched, and the patch's detection engine fills in everything native still misses. When Anthropic enables native RTL in the Chat tab, the patch will step back there automatically — no update needed.
+> The full comparison, with screenshots, is in [this report](docs/rtl-relevance-report.md) (Hebrew).
 
 ---
 
 ## ✨ What it does
 
-- **Auto-detects RTL text** in Claude's responses and the input box, and aligns the direction in real time, even while a reply is still streaming.
-- **Handles code, math formulas, and tables** — code blocks and LaTeX (`$x^2$`, `$$…$$`) stay left-to-right inside Hebrew, and Hebrew tables read right-to-left.
+- **Fixes Hebrew and Arabic text that opens with an English word** — paragraphs, headings, quotes and lists, in replies and in your own messages, even while a reply is still streaming.
+- **Fixes mixed tables** — a mostly-Hebrew table reads right-to-left even when its first column is in English, and every cell stays under its header.
+- **Leaves everything else to Claude** — code, math, the input box and text Claude already got right are never touched.
 - **Fixes the broken window UI on RTL systems** (see the note below).
 - **Optional: Claude's interface in Hebrew.** Unlocks Anthropic's own Hebrew translation of the menus and settings, which Claude ships but hides ([details](#-optional-claudes-interface-in-hebrew)).
 - **Optional: Claude Code answers in Hebrew.** Hooks and instructions that keep Claude Code (the Code tab, or `claude` in a terminal) writing to you in Hebrew ([details](#-optional-claude-code-answers-in-hebrew)).
@@ -265,7 +266,7 @@ If no Claude process is left and it still won't open, sign out of Windows and ba
 
 Claude Desktop is a **digitally signed** Electron app, so editing its UI code breaks the integrity checks. The patch works around this in three phases, all atomic, with automatic rollback on failure:
 
-**Phase 1, ASAR injection.** Claude's UI lives inside `app.asar`. A small Node helper embedded in the script ([`src/asar-patch.cjs`](src/asar-patch.cjs)) edits the archive in place of an extract/repack round trip: it prepends the RTL-detection payload to the renderer files (and forces the window UI to LTR in the main process), copies every other file across unchanged, keeps native modules in `app.asar.unpacked` external, and verifies the per-file SHA-256 integrity records before and after. The script then computes the new header hash. The payload's detection logic lives in [`src/rtl-core.js`](src/rtl-core.js) (pure, unit-tested) plus [`src/rtl-payload.js`](src/rtl-payload.js) (DOM layer); `tools/build-payload.ps1` assembles them, together with the helper, into `patch.ps1`.
+**Phase 1, ASAR injection.** Claude's UI lives inside `app.asar`. A small Node helper embedded in the script ([`src/asar-patch.cjs`](src/asar-patch.cjs)) edits the archive in place of an extract/repack round trip: it prepends the RTL payload to the renderer files (and forces the window UI to LTR in the main process), copies every other file across unchanged, keeps native modules in `app.asar.unpacked` external, and verifies the per-file SHA-256 integrity records before and after. The script then computes the new header hash. The payload's detection logic lives in [`src/rtl-core.js`](src/rtl-core.js) (pure, unit-tested) plus [`src/rtl-payload.js`](src/rtl-payload.js) (DOM layer); `tools/build-payload.ps1` assembles them, together with the helper, into `patch.ps1`.
 
 **Phase 2, hash replacement in `claude.exe`.** The original ASAR hash is stored as an ASCII string inside `claude.exe`. The script does a byte-level search-and-replace to update it. If the format ever changes, it falls back to disabling the Electron integrity fuse.
 
@@ -322,7 +323,7 @@ By installing, you accept that:
 2. **Modifying the app may not align with Anthropic's Terms of Service.** It's worth reviewing them and using your own judgment.
 3. **You trust this repository.** Running `irm | iex` as Administrator executes code with full privileges, so always verify the source.
 4. **It's temporary.** Claude updates overwrite the patched files, so re-run the installer (or use the auto-updater) after each update.
-5. **It's a stopgap** until Anthropic adds native RTL support. Please request that feature through official channels.
+5. **It's a stopgap** until Anthropic's native RTL support handles mixed Hebrew and English too. Please request that through official channels.
 
 ---
 
@@ -330,7 +331,7 @@ By installing, you accept that:
 
 This project is open source under the **MIT** license. Contributions that improve RTL accuracy are very welcome, and PRs are open. 🙏
 
-The math-formula isolation approach is credited to [Claude-UniMath](https://github.com/DavidiBellaire/Claude-UniMath) by Davidi Bellaire.
+Earlier versions isolated math formulas with an approach credited to [Claude-UniMath](https://github.com/DavidiBellaire/Claude-UniMath) by Davidi Bellaire. Claude now does this natively.
 
 ## License
 

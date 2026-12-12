@@ -1,4 +1,4 @@
-// rtl-core.js -- pure, DOM-free RTL/LaTeX detection logic.
+// rtl-core.js -- pure, DOM-free RTL detection logic.
 //
 // SOURCE OF TRUTH for the detection engine. tools/build-payload.ps1 inlines this
 // file into the injected IIFE inside patch.ps1 (stripping the module.exports guard
@@ -67,11 +67,9 @@ function firstStrong(text) {
     return null;
 }
 
-// Majority script: strong-RTL code points vs Latin letters. Last-resort tie-breaker
-// when first-strong says LTR but RTL characters exist -- an English sentence quoting
-// a Hebrew word stays LTR; a Hebrew paragraph opening with a Latin run flips RTL.
-function rtlMajority(text) {
-    if (!text) return false;
+// Share of RTL letters among all letters (RTL + Latin), 0..1; 0 when there are none.
+function rtlShare(text) {
+    if (!text) return 0;
     var r = 0, l = 0;
     for (var i = 0; i < text.length;) {
         var cp = text.codePointAt(i);
@@ -79,8 +77,15 @@ function rtlMajority(text) {
         else if ((cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A)) l++;
         i += cp > 0xFFFF ? 2 : 1;
     }
-    return r > l;
+    return r + l ? r / (r + l) : 0;
 }
+
+// Above this share a block that opens in Latin still reads RTL: an English sentence
+// quoting a Hebrew word stays LTR. Same threshold as claude.ai's own (still switched
+// off) letter-ratio rule. Once RTL, a block is kept until well below it, so text that
+// is still streaming in does not swing back and forth.
+var RTL_SHARE = 0.4;
+var RTL_SHARE_KEEP = 0.25;
 
 // Remove leading LTR-only noise (filenames, URLs, paths, backtick-code) so a Hebrew
 // sentence that starts with "foo.js" still detects as RTL.
@@ -92,161 +97,15 @@ function stripLeadingLTR(text) {
         .replace(/`[^`]+`/g, '');
 }
 
-// A "$...$" body is math only with a real LaTeX signal (currency guard: "$5.99" stays text).
-var LATEX_SIGNAL = /[\\^_{}]|\b(?:frac|sqrt|sum|prod|int|lim|infty|cdot|times|div|leq|geq|neq|approx|partial|nabla|alpha|beta|gamma|delta|theta|lambda|mu|pi|sigma|omega|matrix|begin|end|left|right|text|mathbb|mathcal|vec|hat|bar|overline|underline)\b/;
-
-function hasLatexSignal(body) {
-    return LATEX_SIGNAL.test(body);
-}
-
-// Find math regions as [start, end) index pairs. Unambiguous delimiters
-// ($$...$$, \[...\], \(...\)) always count; single $...$ only with a LaTeX signal
-// and only outside already-claimed regions.
-function findLatexRanges(text) {
-    var ranges = [];
-    if (!text) return ranges;
-
-    function claim(re, requireSignal, bodyStart, bodyEnd) {
-        var m;
-        re.lastIndex = 0;
-        while ((m = re.exec(text)) !== null) {
-            var start = m.index;
-            var end = m.index + m[0].length;
-            if (overlaps(start, end)) continue;
-            if (requireSignal) {
-                var body = m[0].slice(bodyStart, m[0].length - bodyEnd);
-                if (!hasLatexSignal(body)) continue;
-            }
-            ranges.push([start, end]);
-        }
-    }
-    function overlaps(s, e) {
-        for (var i = 0; i < ranges.length; i++) {
-            if (s < ranges[i][1] && e > ranges[i][0]) return true;
-        }
-        return false;
-    }
-
-    // Claim the unambiguous, greedier delimiters first.
-    claim(/\$\$[\s\S]+?\$\$/g, false, 0, 0);
-    claim(/\\\[[\s\S]+?\\\]/g, false, 0, 0);
-    claim(/\\\([\s\S]+?\\\)/g, false, 0, 0);
-    claim(/\$[^$\n]+?\$/g, true, 1, 1); // single $...$: no newline, must carry a LaTeX signal
-
-    ranges.sort(function (a, b) { return a[0] - b[0]; });
-    return ranges;
-}
-
-// --- BARE NUMERIC / ARITHMETIC ISOLATION ---
-// Claude often writes arithmetic without LaTeX delimiters ("2 + 3 = 5"); inside an
-// RTL paragraph the bidi algorithm mirrors it to "5 = 3 + 2". findMathRanges marks
-// such runs so the DOM can isolate them LTR.
-//
-// Operator characters proving a run is a genuine expression. Built with
-// String.fromCharCode so the SOURCE stays pure ASCII (patch.ps1 is BOM-less and
-// PowerShell 5.1 corrupts non-ASCII source bytes); '-' is escaped for the regex
-// class. Codes: U+00D7 U+00F7 U+00B1 U+2212 U+2264 U+2265 U+2260 U+2248 U+2192
-// U+00B7 U+2022 U+2219 U+2217 U+22C5 U+221A.
-var MATH_OP_CHARS = '+\\-*/=<>%' + String.fromCharCode(
-    0xD7, 0xF7, 0xB1, 0x2212, 0x2264, 0x2265, 0x2260,
-    0x2248, 0x2192, 0xB7, 0x2022, 0x2219, 0x2217, 0x22C5, 0x221A);
-var MATH_OP_RE  = new RegExp('[' + MATH_OP_CHARS + ']');
-var MATH_DIGIT_RE = /[0-9]/;
-// A token is "mathy" when built only from digits and math punctuation/operators, OR
-// it is a single Latin variable letter (x, y, n). Multi-letter Latin tokens (words,
-// "3D", "4K") break a run and keep prose out of the island.
-var MATH_TOKEN_RE = new RegExp('^(?:[0-9.,:;()\\[\\]{}|' + MATH_OP_CHARS + ']+|[A-Za-z])$');
-
-function isMathyToken(tok) {
-    return !!tok && MATH_TOKEN_RE.test(tok);
-}
-
-// A token may BOUND a run only if it carries an operand (a digit or single Latin
-// variable letter). Pure operator/punctuation tokens sit inside but never bound it.
-function isOperandToken(tok) {
-    return MATH_DIGIT_RE.test(tok) || /^[A-Za-z]$/.test(tok);
-}
-
-// Find bare numeric/arithmetic runs as [start, end) pairs. A run must be
-// whitespace/line delimited, operand-bounded, and contain a digit AND an operator.
-// Lone numbers, "$5", Hebrew-glued constructs, dates/IPs, and "1." list markers are
-// left alone.
-function findMathRanges(text) {
-    var ranges = [];
-    if (!text || !MATH_OP_RE.test(text) || !MATH_DIGIT_RE.test(text)) return ranges;
-
-    // Scan line by line so a run never spans a newline (each line is its own bidi
-    // paragraph). `base` is the absolute offset of the current line.
-    var base = 0;
-    var lines = text.split('\n');
-    for (var li = 0; li < lines.length; li++) {
-        scanLine(lines[li], base);
-        base += lines[li].length + 1; // +1 for the '\n' removed by split
-    }
-    return ranges;
-
-    function scanLine(line, off) {
-        var toks = [];
-        var re = /\S+/g;
-        var m;
-        while ((m = re.exec(line)) !== null) {
-            toks.push({ v: m[0], start: m.index, end: m.index + m[0].length });
-        }
-        var i = 0;
-        while (i < toks.length) {
-            if (!isMathyToken(toks[i].v)) { i++; continue; }
-            var j = i;
-            while (j + 1 < toks.length && isMathyToken(toks[j + 1].v)) j++;
-            // Trim non-operand tokens off both ends so the run is operand-bounded.
-            var a = i, b = j;
-            while (a <= b && !isOperandToken(toks[a].v)) a++;
-            while (b >= a && !isOperandToken(toks[b].v)) b--;
-            if (a <= b) {
-                var s = off + toks[a].start;
-                var e = off + toks[b].end;
-                // Drop sentence punctuation clinging to the ends.
-                while (e > s && '.,:;'.indexOf(text.charAt(e - 1)) !== -1) e--;
-                while (e > s && ',:;'.indexOf(text.charAt(s)) !== -1) s++;
-                var sub = text.slice(s, e);
-                if (e - s >= 2 && MATH_DIGIT_RE.test(sub) && MATH_OP_RE.test(sub)) {
-                    ranges.push([s, e]);
-                }
-            }
-            i = j + 1;
-        }
-    }
-}
-
-// Split text into alternating {type:'text'|'math', value} segments. 'math' covers
-// LaTeX islands and bare arithmetic; the DOM layer isolates both LTR. LaTeX wins
-// when the two overlap.
-function segmentText(text) {
-    var segs = [];
-    if (!text) return segs;
-    var ranges = findLatexRanges(text);
-    var numeric = findMathRanges(text);
-    for (var n = 0; n < numeric.length; n++) {
-        var ns = numeric[n][0], ne = numeric[n][1], clash = false;
-        for (var c = 0; c < ranges.length; c++) {
-            if (ns < ranges[c][1] && ne > ranges[c][0]) { clash = true; break; }
-        }
-        if (!clash) ranges.push(numeric[n]);
-    }
-    if (!ranges.length) {
-        segs.push({ type: 'text', value: text });
-        return segs;
-    }
-    ranges.sort(function (a, b) { return a[0] - b[0]; });
-    var pos = 0;
-    for (var i = 0; i < ranges.length; i++) {
-        if (ranges[i][0] > pos) {
-            segs.push({ type: 'text', value: text.slice(pos, ranges[i][0]) });
-        }
-        segs.push({ type: 'math', value: text.slice(ranges[i][0], ranges[i][1]) });
-        pos = ranges[i][1];
-    }
-    if (pos < text.length) segs.push({ type: 'text', value: text.slice(pos) });
-    return segs;
+// Direction a block should have, judged by the whole text rather than its first
+// letter: 'rtl', 'ltr', or null (no strong characters). Claude's own rule is
+// first-strong, so "React <Hebrew sentence>" comes out LTR there. isRtlNow: the block
+// was already judged RTL.
+function textDir(text, isRtlNow) {
+    var d = firstStrong(text);
+    if (d !== 'ltr' || !hasRTL(text)) return d;
+    if (firstStrong(stripLeadingLTR(text)) === 'rtl') return 'rtl';
+    return rtlShare(text) > (isRtlNow ? RTL_SHARE_KEEP : RTL_SHARE) ? 'rtl' : 'ltr';
 }
 
 // Classify a table cell's direction. A cell is RTL if it *contains* any RTL char
@@ -291,13 +150,9 @@ if (typeof module !== 'undefined' && module.exports) {
         isRTL: isRTL,
         hasRTL: hasRTL,
         firstStrong: firstStrong,
-        rtlMajority: rtlMajority,
+        rtlShare: rtlShare,
         stripLeadingLTR: stripLeadingLTR,
-        LATEX_SIGNAL: LATEX_SIGNAL,
-        hasLatexSignal: hasLatexSignal,
-        findLatexRanges: findLatexRanges,
-        findMathRanges: findMathRanges,
-        segmentText: segmentText,
+        textDir: textDir,
         cellDir: cellDir,
         tableDirFromCells: tableDirFromCells,
         majorityDir: majorityDir
