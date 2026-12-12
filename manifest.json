@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ממשק עברי לקלוד",
   "short_name": "קלוד בעברית",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "מעביר את כל הממשק של claude.ai לעברית: תפריטים, כפתורים והגדרות, בתרגום הרשמי של Anthropic ומימין לשמאל. לא רק RTL.",
   "minimum_chrome_version": "111",
   "permissions": ["storage"],
@@ -16,10 +16,16 @@
     },
     {
       "matches": ["https://claude.ai/*"],
-      "js": ["src/bridge.js", "src/rtl.js"],
+      "js": ["src/bridge.js", "src/rtl.js", "src/font.js"],
       "css": ["src/rtl.css"],
       "run_at": "document_start",
       "all_frames": false
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["popup/fonts/heebo-hebrew-wght-normal.woff2"],
+      "matches": ["https://claude.ai/*"]
     }
   ],
   "action": {

@@ -20,6 +20,8 @@ process.env.CHU_CORE = path.join(OUT, 'src', 'main-world.js');
 require('./main-world.test.js');
 process.env.CHU_RTL = path.join(OUT, 'src', 'rtl.js');
 require('./rtl.test.js');
+process.env.CHU_FONT = path.join(OUT, 'src', 'font.js');
+require('./font.test.js');
 
 test('dist: the ZIP holds only runtime files, with forward-slash paths', () => {
   const entries = Object.keys(unzipSync(fs.readFileSync(ZIP)));
@@ -37,6 +39,11 @@ test('dist: the zipped manifest is valid and keeps the source settings', () => {
   const source = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
   assert.deepEqual(built, source);
   for (const cs of built.content_scripts) for (const f of [...cs.js, ...(cs.css || [])]) assert.ok(zip[f], `missing ${f}`);
+  for (const war of built.web_accessible_resources) {
+    for (const f of war.resources) {
+      assert.deepEqual(Buffer.from(zip[f]), fs.readFileSync(path.join(ROOT, f)), `${f} must ship whole`);
+    }
+  }
   assert.ok(zip[built.action.default_popup], 'missing popup');
 });
 

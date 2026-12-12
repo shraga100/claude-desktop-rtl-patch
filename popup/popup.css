@@ -41,7 +41,7 @@
 
 body {
   margin: 0;
-  width: 320px;
+  width: 340px;
   padding: 14px 16px 12px;
   font: 14px/1.45 "Heebo", system-ui, "Segoe UI", Arial, sans-serif;
   background: var(--bg);
@@ -109,6 +109,38 @@ legend {
 .option small {
   color: var(--muted);
   font-size: 12px;
+}
+
+select,
+input[type="text"] {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: inherit;
+  font: inherit;
+}
+
+:is(select, input):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.row label {
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+#fonts .note {
+  margin: 0;
 }
 
 #status {

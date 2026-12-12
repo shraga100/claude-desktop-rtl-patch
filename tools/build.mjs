@@ -5,7 +5,8 @@
 //
 // Every text file is minified as far as it safely goes: JS with terser (3 compress passes,
 // mangled names), CSS with lightningcss, HTML with html-minifier-terser, JSON re-serialized.
-// The bundled Heebo fonts are subset to the characters the popup can show. Icons and the
+// The bundled Latin Heebo is subset to the characters the popup can show; the Hebrew file is
+// also offered as a font for claude.ai, so it ships whole. Icons and the
 // font licence are copied as they are (icons are already optimized by make-icons.py). The ZIP uses
 // maximum deflate, forward-slash paths, sorted entries and a fixed timestamp, so the same
 // source always gives the same ZIP. The build fails if anything the manifest or the popup
@@ -66,6 +67,7 @@ async function walk(path) {
 // Characters the bundled fonts must cover: everything the popup can display, plus all
 // printable ASCII as a margin. Computed from the sources, so text changes stay covered.
 const POPUP_TEXT_SOURCES = ['popup/popup.html', 'popup/popup.js'];
+const WEB_FONTS = new Set();
 let fontText = null;
 async function popupText() {
   if (fontText) return fontText;
@@ -80,6 +82,7 @@ async function popupText() {
 async function minifyFile(rel, buf) {
   const ext = extname(rel).toLowerCase();
   if (ext === '.woff2') {
+    if (WEB_FONTS.has(rel)) return buf; // shown on claude.ai too, so every letter is needed
     // Keep the variable weight axis; drop every glyph the popup never shows.
     const out = await subsetFont(buf, await popupText(), { targetFormat: 'woff2' });
     return out.length < buf.length ? Buffer.from(out) : buf;
@@ -107,6 +110,7 @@ function referencedByManifest(manifest) {
   for (const cs of manifest.content_scripts || []) {
     for (const f of [...(cs.js || []), ...(cs.css || [])]) refs.add(f);
   }
+  for (const war of manifest.web_accessible_resources || []) for (const f of war.resources) refs.add(f);
   if (manifest.background?.service_worker) refs.add(manifest.background.service_worker);
   if (manifest.action?.default_popup) refs.add(manifest.action.default_popup);
   for (const f of Object.values(manifest.icons || {})) refs.add(f);
@@ -136,6 +140,9 @@ const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
 
 async function main() {
   const manifest = JSON.parse(await readFile(join(ROOT, 'manifest.json'), 'utf8'));
+  for (const { resources } of manifest.web_accessible_resources || []) {
+    for (const f of resources) WEB_FONTS.add(f);
+  }
   await rm(DIST, { recursive: true, force: true });
 
   const files = {};

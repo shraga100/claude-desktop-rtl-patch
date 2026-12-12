@@ -30,6 +30,17 @@ Claude קובע את הכיוון של כל פסקה, רשימה וטבלה לפ
 
 המתג "תיקון עברית שנפתחת באנגלית" בחלון התוסף מדליק ומכבה אותו, מיד ובלי רענון. הוא דלוק כברירת מחדל, ועובד גם כשהממשק באנגלית.
 
+### גופן לעברית
+
+בחלון התוסף בוחרים גופן לאותיות העבריות: Heebo, שמצורף לתוסף, או כל גופן שמותקן במחשב. הגופן לא נכפה על האתר. הוא הופך למה שמציגה האפשרות "לפי המערכת" בהגדרות של Claude עצמו:
+
+1. **הגדרות ← מראה ← גופן הממשק ← לפי המערכת · Heebo** (באנגלית: Settings → Appearance → Interface font → System · Heebo) מפעיל אותו בממשק. כל בחירה אחרת מכבה אותו.
+2. **גופן התשובות ← התאמה לממשק** (Response font → Match interface) מפעיל אותו גם בתשובות.
+
+הגופן חל רק על אותיות עבריות. האנגלית מוצגת בגופן המערכת, כי זו המשמעות של "לפי המערכת" ב-Claude. הקוד נשאר בגופן הקוד. ההחלפה מיידית, בלי רענון. כבוי כברירת מחדל.
+
+המימוש (`src/font.js`) הוא CSS בלבד: `@font-face` מוגבל לאותיות עבריות, והוספה שלו לפני `--cds-font-system`. אם Claude ישנה את שמות המשתנים, הגופן פשוט לא יופעל.
+
 ## התקנה (גרסת פיתוח)
 
 1. פתחו את `chrome://extensions` והפעילו **Developer mode**.
@@ -63,6 +74,7 @@ manifest.json          MV3, הרשאה אחת: storage
 src/main-world.js      רץ בעולם של הדף ב-document_start: עוטף fetch ו-XHR של ה-bootstrap
 src/bridge.js          מעביר את המצב מ-chrome.storage לדף (localStorage)
 src/rtl.js, rtl.css    תיקון כיוון לעברית שנפתחת באנגלית
+src/font.js            גופן לעברית, דרך "לפי המערכת" בהגדרות של Claude
 popup/                 חלון ההגדרות (בגופן Heebo, מצורף לתוסף)
 icons/                 אייקונים (נוצרים עם tools/make-icons.py)
 test/                  בדיקות יחידה (Node), ובדיקת החבילה המכווצת (dist.check.js)
@@ -91,7 +103,7 @@ npm run test:dist
 - `dist/claude-hebrew-unlock-<version>.zip`: הקובץ שמעלים לחנות.
 - `dist/extension/`: אותה חבילה פתוחה, לטעינה ב-Chrome לבדיקה (טעינת תוסף לא ארוז).
 
-בחבילה רק קובצי ההרצה, מכווצים עד הסוף: JavaScript עם terser, CSS עם lightningcss, HTML עם html-minifier-terser, JSON בלי רווחים, ושני קובצי Heebo מצומצמים לתווים שחלון ההגדרות מציג בפועל. ה-ZIP דטרמיניסטי: אותו קוד מקור נותן תמיד אותו קובץ. `npm run test:dist` מריץ את בדיקות היחידה על הקוד המכווץ, ובודק שה-ZIP מכיל רק את הקבצים הנכונים.
+בחבילה רק קובצי ההרצה, מכווצים עד הסוף: JavaScript עם terser, CSS עם lightningcss, HTML עם html-minifier-terser, JSON בלי רווחים, וקובץ Heebo הלטיני מצומצם לתווים שחלון ההגדרות מציג בפועל (הקובץ העברי נשאר שלם, כי הוא משמש גם ב-claude.ai). ה-ZIP דטרמיניסטי: אותו קוד מקור נותן תמיד אותו קובץ. `npm run test:dist` מריץ את בדיקות היחידה על הקוד המכווץ, ובודק שה-ZIP מכיל רק את הקבצים הנכונים.
 
 **GitHub Action** (`.github/workflows/build.yml`): בכל push ל-main ובכל pull request הוא מריץ את הבדיקות, בונה, בודק את החבילה ומעלה את ה-ZIP כ-artifact של הריצה (בלשונית Actions). תג גרסה, למשל `v1.0.1`, יוצר גם Release עם ה-ZIP מצורף. התג חייב להיות זהה ל-`version` ב-`manifest.json`:
 
@@ -115,9 +127,11 @@ git push origin v1.0.0
 
 **Text direction.** Claude directs each block by its first strong letter, so Hebrew paragraphs, lists and tables that open with a Latin word come out left to right. `src/rtl.js` (ported from claude-desktop-rtl-patch) corrects only those, judging by the whole block, and writes only attributes. It never touches blocks Claude got right, the message box, code or math. On by default; a popup switch turns it off live, independently of the interface language.
 
+**Hebrew font.** The popup offers Heebo (bundled) or any installed font for Hebrew letters. It becomes what Claude's own "System" font shows: Settings → Appearance → Interface font → System · Heebo, and Response font → Match interface for replies. `src/font.js` is CSS only: a Hebrew-only `@font-face` placed in front of `var(--cds-font-system)`. Off by default.
+
 **Limits.** The server rejects `he` as an account locale (`PUT /api/account_profile {"locale":"he"}` returns 400), and the picker only switches the UI after that save succeeds. So the extension answers that one request in the page: it reads the profile (GET) and hands it back with `locale: "he"`, never sending the change. The choice lives in the browser only and the account is never changed. Once Hebrew is picked in "list only" mode, an explicit account locale in the bootstrap is overridden too, as in "auto". A browser whose first language is Hebrew gets Hebrew automatically once it is unlocked. To go back to English, pick "Off" in the popup; the extension restores the previous `spa:locale`.
 
-**Privacy.** No data leaves the browser. The only permission is `storage` (for the two settings); the content scripts run on `https://claude.ai/*` only. Nothing is collected, sent or shared.
+**Privacy.** No data leaves the browser. The only permission is `storage` (for the settings); the content scripts run on `https://claude.ai/*` only. Nothing is collected, sent or shared.
 
 **Develop.** Load unpacked from `chrome://extensions`. Run `npm test` (Node 20+). Store build: `npm ci && npm run build && npm run test:dist` gives a fully minified `dist/claude-hebrew-unlock-<version>.zip`; the GitHub Action builds the same ZIP on every push and attaches it to a Release for every `v*` tag.
 
