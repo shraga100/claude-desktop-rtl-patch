@@ -134,6 +134,15 @@ test('planLocaleStorage: auto switches to Hebrew once, then respects the user', 
     assert.deepEqual([...later.remove], []);
 });
 
+test('planLocaleStorage: turning the option off and on again (a new ID) switches once more', () => {
+    const ls = { [api.LS_APPLIED]: '1', 'spa:locale': 'en-US', 'spa:locale-source': 'user_choice' };
+    const again = api.planLocaleStorage('auto', ls, '638000000000000000');
+    assert.equal(again.set['spa:locale'], 'he');
+    assert.equal(again.set[api.LS_APPLIED], '638000000000000000');
+    assert.deepEqual(Object.keys(api.planLocaleStorage('auto', { ...ls, [api.LS_APPLIED]: '638000000000000000' }, '638000000000000000').set), []);
+    assert.deepEqual(Object.keys(api.planLocaleStorage('auto', ls, '__HEBREW_UI_APPLY_ID__').set), []); // unreplaced placeholder
+});
+
 test('planLocaleStorage: menu mode never writes', () => {
     const plan = api.planLocaleStorage('menu', { 'spa:locale': 'en-US' });
     assert.deepEqual(Object.keys(plan.set), []);
@@ -317,4 +326,49 @@ test('wiring: no-op outside the claude.ai top frame or when off', async () => {
         const res = await page.window.fetch('/edge-api/bootstrap/abc/app_start');
         assert.deepEqual(releasedOf(await res.json()), BASE, JSON.stringify(opts));
     }
+});
+
+// --- window layout option (keepLtr) ------------------------------------------------
+
+function fakeDom(keepLtr, mode = 'menu') {
+    class HTMLElement {
+        get dir() { return this._dir || ''; }
+        set dir(v) { this._dir = v; }
+    }
+    const added = [];
+    const html = new HTMLElement();
+    const document = {
+        documentElement: html, querySelector: () => null,
+        createElement: () => ({}), head: { prepend: (el) => added.push(el) },
+    };
+    const window = { HTMLElement, fetch: async () => new Response('{}'), localStorage: null };
+    window.top = window;
+    loadFn({ window, document, location: { hostname: 'claude.ai', href: 'https://claude.ai/new' } })({ mode, keepLtr });
+    return { html, other: new HTMLElement(), added };
+}
+
+test('keepLtr: the page itself is not turned RTL, other elements still are', () => {
+    const { html, other, added } = fakeDom(true);
+    html.dir = 'rtl';
+    assert.equal(html.dir, '');
+    other.dir = 'rtl';
+    assert.equal(other.dir, 'rtl');
+    html.dir = 'ltr';
+    assert.equal(html.dir, 'ltr');
+    assert.equal(added.length, 1);
+    assert.match(added[0].textContent, /^@layer claude-rtl-ltr-layout\{/);
+});
+
+test('keepLtr: without the option, or with the Hebrew interface off, nothing changes', () => {
+    for (const page of [fakeDom(false), fakeDom(true, 'off')]) {
+        page.html.dir = 'rtl';
+        assert.equal(page.html.dir, 'rtl');
+        assert.equal(page.added.length, 0);
+    }
+});
+
+test('keepLtr: the placeholder is off until patch.ps1 replaces it', () => {
+    assert.ok(SRC.includes("keepLtr: '__HEBREW_UI_KEEP_LTR__' === 'on'"));
+    const ps1 = fs.readFileSync(path.join(__dirname, '..', 'patch.ps1'), 'utf8');
+    assert.ok(ps1.includes("Replace(\"'__HEBREW_UI_KEEP_LTR__'\""));
 });

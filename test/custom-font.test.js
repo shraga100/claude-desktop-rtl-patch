@@ -121,3 +121,79 @@ test('scope sanitizer admits only the three known scopes', () => {
         assert.ok(!FONT_SCOPE_RE.test(bad), JSON.stringify(bad));
     }
 });
+
+const PLACEMENT_PLACEHOLDER = '__RTL_CUSTOM_FONT_PLACEMENT__';
+
+test('placement placeholder: exactly once, safe to chain with the other two', () => {
+    assert.strictEqual(payload.split(PLACEMENT_PLACEHOLDER).length - 1, 1);
+    assert.ok(!PLACEMENT_PLACEHOLDER.includes(NAME_PLACEHOLDER));
+    assert.ok(!PLACEMENT_PLACEHOLDER.includes(SCOPE_PLACEHOLDER));
+    const assembled = assemble();
+    for (const place of ['everywhere', 'settings', PLACEMENT_PLACEHOLDER]) {
+        const spliced = assembled.replace(SCOPE_PLACEHOLDER, 'hebrew').replace(NAME_PLACEHOLDER, 'Heebo')
+            .replace(PLACEMENT_PLACEHOLDER, place);
+        assert.doesNotThrow(() => new vm.Script(spliced), place);
+    }
+});
+
+// Runs the payload with -Rtl off and captures the custom-font sheet text.
+function runFont(placement, sysStack) {
+    let code = assemble().replace(NAME_PLACEHOLDER, 'Heebo').replace(SCOPE_PLACEHOLDER, 'hebrew')
+        .replace("'__RTL_TEXT_MODE__'", "'off'");
+    if (placement !== null) code = code.replace(PLACEMENT_PLACEHOLDER, placement);
+    const sheets = {};
+    const el = () => ({ style: {}, sheet: { disabled: false }, appendChild() {}, setAttribute() {},
+        getAttribute() { return null; }, querySelectorAll() { return []; }, closest() { return null; }, textContent: '' });
+    const root = Object.assign(el(), {
+        appendChild(s) { s.parentNode = root; s.nextSibling = null; sheets[s.id] = s; }
+    });
+    const document = {
+        readyState: 'complete', fonts: null, styleSheets: [], documentElement: root,
+        head: Object.assign(el(), { appendChild(s) { sheets[s.id] = s; } }),
+        body: el(),
+        createElement: () => el(),
+        getElementById: (id) => sheets[id] || null,
+        querySelectorAll: () => [],
+        addEventListener() {}
+    };
+    const reads = [];
+    const ctx = { document, console: { error() {}, warn() {}, log() {} }, setTimeout() { return 1; }, clearTimeout() {},
+        MutationObserver: function () { this.observe = () => {}; }, Set, Map, Date, Math, RegExp,
+        getComputedStyle: (node) => ({
+            fontFamily: 'anthropic-sans, sans-serif',
+            getPropertyValue(name) {
+                const own = sheets['claude-rtl-custom-font'];
+                reads.push({ name, ownDisabled: own ? own.sheet.disabled : null });
+                return name === '--cds-font-system' ? sysStack : '';
+            }
+        }) };
+    ctx.window = ctx;
+    vm.runInNewContext(code, ctx);
+    const s = sheets['claude-rtl-custom-font'];
+    return { text: s ? s.textContent : '', reads };
+}
+
+test("placement 'settings': only --cds-font-system is redefined, System entry is labelled", () => {
+    const { text, reads } = runFont('settings', ' ui-sans-serif, system-ui, "Segoe UI", sans-serif');
+    assert.match(text, /@font-face\{font-family:"claude-rtl-custom";src:local\("Heebo"\)/);
+    assert.match(text, /unicode-range:U\+0590-05FF,U\+FB1D-FB4F/, 'scope still applies');
+    assert.ok(text.includes('html:root:root,html:root:root[data-cjk-order]{--cds-font-system:"claude-rtl-custom",ui-sans-serif, system-ui, "Segoe UI", sans-serif !important}'), text);
+    assert.ok(text.includes('span.truncate[style*="var(--font-system)"]::after{content:" \\00b7  Heebo"}'), 'label');
+    assert.doesNotMatch(text, /(^|\})body\{font-family/, 'no global body override');
+    assert.ok(reads.length > 0 && reads.every(r => r.name === '--cds-font-system'), 'reads only the system stack');
+});
+
+test("placement 'settings': falls back to a plain stack when Claude's is missing or ours", () => {
+    for (const bad of ['', '"claude-rtl-custom", ui-sans-serif', 'x;}body{color:red']) {
+        const { text } = runFont('settings', bad);
+        assert.ok(text.includes('--cds-font-system:"claude-rtl-custom",ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif !important'), JSON.stringify(bad));
+    }
+});
+
+test("placement 'everywhere' (and unreplaced) keeps the global override, never the variable", () => {
+    for (const place of ['everywhere', null, 'bogus']) {
+        const { text } = runFont(place, 'ui-sans-serif');
+        assert.match(text, /body\{font-family:"claude-rtl-custom",anthropic-sans, sans-serif\}/, String(place));
+        assert.doesNotMatch(text, /--cds-font-system/, String(place));
+    }
+});

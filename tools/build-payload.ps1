@@ -18,7 +18,10 @@
       7. Packs src/claude-code-hebrew/* (hook script, output style, CLAUDE.md
          section) as ASCII-escaped JSON between the CLAUDE CODE HEBREW FILES
          markers.
-      8. Writes patch.ps1 back as UTF-8 (no BOM), LF line endings.
+      8. Packs src/patcher-gui-strings.json (the patcher window's English and
+         Hebrew text) and src/patcher-gui-log-he.json (Hebrew for its log) the
+         same way, between the PATCHER GUI STRINGS / LOG HE markers.
+      9. Writes patch.ps1 back as UTF-8 (no BOM), LF line endings.
 
     After running this you MUST re-sign:  tools/sign-release.ps1
     then commit patch.ps1 + patch.ps1.sig together.
@@ -40,9 +43,11 @@ $fpMainPath     = Join-Path $repoRoot 'src\browser-fp-main.js'
 $hebrewUiPath   = Join-Path $repoRoot 'src\hebrew-ui.js'
 $ccHelperPath   = Join-Path $repoRoot 'src\claude-code-hebrew.cjs'
 $ccResDir       = Join-Path $repoRoot 'src\claude-code-hebrew'
+$guiStringsPath = Join-Path $repoRoot 'src\patcher-gui-strings.json'
+$guiLogHePath   = Join-Path $repoRoot 'src\patcher-gui-log-he.json'
 $patchPath      = Join-Path $repoRoot 'patch.ps1'
 
-foreach ($p in @($corePath, $payPath, $helperPath, $fpPreloadPath, $fpMainPath, $hebrewUiPath, $ccHelperPath, $ccResDir, $patchPath)) {
+foreach ($p in @($corePath, $payPath, $helperPath, $fpPreloadPath, $fpMainPath, $hebrewUiPath, $ccHelperPath, $ccResDir, $guiStringsPath, $guiLogHePath, $patchPath)) {
     if (-not (Test-Path $p)) { Write-Host "Missing: $p" -ForegroundColor Red; exit 1 }
 }
 
@@ -196,6 +201,60 @@ if (-not [regex]::IsMatch($updated, $ccFilesPattern)) {
 }
 $ccFilesEvaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) $ccFilesBlock }
 $updated = [regex]::Replace($updated, $ccFilesPattern, $ccFilesEvaluator, [System.Text.RegularExpressions.RegexOptions]::Singleline)
+
+# The patcher window's English/Hebrew strings: the readable UTF-8 source is
+# src/patcher-gui-strings.json; patch.ps1 gets it as JSON with every non-ASCII
+# char escaped (\uXXXX). Both languages must have the same keys.
+$guiStringsJs = "const fs=require('fs');const o=JSON.parse(fs.readFileSync(process.argv[1],'utf8').replace(/^\uFEFF/,''));" +
+    "const k=l=>Object.keys(o[l]||{}).sort().join(',');" +
+    "if(!o.en||!o.he||k('en')!==k('he')){process.stderr.write('en/he keys differ\n');process.exit(1)}" +
+    "process.stdout.write(JSON.stringify(o,null,1).replace(/[\u007f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')))"
+$guiStrings = (@(& node -e $guiStringsJs $guiStringsPath) -join "`n").TrimEnd("`n")
+if (-not $? -or -not $guiStrings.StartsWith('{')) { Write-Host "Packing src/patcher-gui-strings.json failed - aborting." -ForegroundColor Red; exit 1 }
+if ($guiStrings -match '[^\x00-\x7F]' -or $guiStrings -match "(?m)^'@") {
+    Write-Host "Packed src/patcher-gui-strings.json is not here-string safe - aborting." -ForegroundColor Red; exit 1
+}
+$guiStringsBlock = "// --- PATCHER GUI STRINGS START ---`n" + $guiStrings + "`n// --- PATCHER GUI STRINGS END ---"
+$guiStringsPattern = '(?s)// --- PATCHER GUI STRINGS START ---.*?// --- PATCHER GUI STRINGS END ---'
+if (-not [regex]::IsMatch($updated, $guiStringsPattern)) {
+    Write-Host "PATCHER GUI STRINGS markers not found in patch.ps1" -ForegroundColor Red; exit 1
+}
+$guiStringsEvaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) $guiStringsBlock }
+$updated = [regex]::Replace($updated, $guiStringsPattern, $guiStringsEvaluator, [System.Text.RegularExpressions.RegexOptions]::Singleline)
+
+# The window's Hebrew log lines, packed the same way as [English, Hebrew] pairs.
+# {n} placeholders must be numbered in order in the English, and exist there when
+# the Hebrew uses them.
+# The patcher window's font (src/gui-font, see its OFL.txt): base64, 120 characters a line.
+$guiFontBlock = "// --- PATCHER GUI FONT START ---`n"
+foreach ($f in 'heebo-regular.ttf', 'heebo-semibold.ttf') {
+    $b64 = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes((Join-Path $repoRoot "src\gui-font\$f")))
+    $guiFontBlock += "# $f`n" + (([regex]::Matches($b64, '.{1,120}') | ForEach-Object { $_.Value }) -join "`n") + "`n"
+}
+$guiFontBlock += "// --- PATCHER GUI FONT END ---"
+$guiFontPattern = '(?s)// --- PATCHER GUI FONT START ---.*?// --- PATCHER GUI FONT END ---'
+if (-not [regex]::IsMatch($updated, $guiFontPattern)) {
+    Write-Host "PATCHER GUI FONT markers not found in patch.ps1" -ForegroundColor Red; exit 1
+}
+$guiFontEvaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) $guiFontBlock }
+$updated = [regex]::Replace($updated, $guiFontPattern, $guiFontEvaluator, [System.Text.RegularExpressions.RegexOptions]::Singleline)
+
+$guiLogHeJs = "const fs=require('fs');const o=JSON.parse(fs.readFileSync(process.argv[1],'utf8').replace(/^\uFEFF/,''));" +
+    "const n=s=>(s.match(/\{\d+\}/g)||[]);const bad=Object.entries(o).filter(([e,h])=>n(e).some((x,i)=>x!=='{'+i+'}')||n(h).some(x=>!n(e).includes(x)));" +
+    "if(bad.length){process.stderr.write('bad placeholders: '+bad.map(b=>b[0]).join(' | ')+'\n');process.exit(1)}" +
+    "process.stdout.write('[\n'+Object.entries(o).map(p=>JSON.stringify(p).replace(/[\u007f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))).join(',\n')+'\n]')"
+$guiLogHe = (@(& node -e $guiLogHeJs $guiLogHePath) -join "`n").TrimEnd("`n")
+if (-not $? -or -not $guiLogHe.StartsWith('[')) { Write-Host "Packing src/patcher-gui-log-he.json failed - aborting." -ForegroundColor Red; exit 1 }
+if ($guiLogHe -match '[^\x00-\x7F]' -or $guiLogHe -match "(?m)^'@") {
+    Write-Host "Packed src/patcher-gui-log-he.json is not here-string safe - aborting." -ForegroundColor Red; exit 1
+}
+$guiLogHeBlock = "// --- PATCHER GUI LOG HE START ---`n" + $guiLogHe + "`n// --- PATCHER GUI LOG HE END ---"
+$guiLogHePattern = '(?s)// --- PATCHER GUI LOG HE START ---.*?// --- PATCHER GUI LOG HE END ---'
+if (-not [regex]::IsMatch($updated, $guiLogHePattern)) {
+    Write-Host "PATCHER GUI LOG HE markers not found in patch.ps1" -ForegroundColor Red; exit 1
+}
+$guiLogHeEvaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) $guiLogHeBlock }
+$updated = [regex]::Replace($updated, $guiLogHePattern, $guiLogHeEvaluator, [System.Text.RegularExpressions.RegexOptions]::Singleline)
 
 # Sanity guard: never write a suspiciously small file (protects against any
 # upstream failure that could otherwise truncate patch.ps1).

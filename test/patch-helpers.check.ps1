@@ -34,7 +34,7 @@ function Import-PatchFunction([string]$name) {
     Set-Item -Path "function:script:$name" -Value (Get-Item "function:$name").ScriptBlock
 }
 
-foreach ($n in 'Get-PeSecurityDirOffset', 'Find-Bytes', 'Select-ClaudePackage', 'Stop-ClaudeServices', 'Remove-StaleRtlCerts',
+foreach ($n in 'Get-PeSecurityDirOffset', 'Find-Bytes', 'Select-ClaudePackage', 'Wait-Until', 'Wait-FileUnlock', 'Test-FileLock', 'Stop-ClaudeServices', 'Remove-StaleRtlCerts',
                'Get-ClaudeVersionFromPath', 'Find-StagedClaudeUpdate', 'Resolve-PendingClaudeUpdate') {
     Import-PatchFunction $n
 }
@@ -115,6 +115,23 @@ Assert ((Select-ClaudePackage @($other, $store)).Name -eq 'SomethingClaude') 'no
 Assert ($null -eq (Select-ClaudePackage @())) 'empty input: $null'
 Assert ($null -eq (Select-ClaudePackage $null)) '$null input: $null'
 
+# --- Wait-Until / Wait-FileUnlock ------------------------------------------------
+Write-Host "`nWait-Until"
+$script:Polls = 0
+Assert (Wait-Until -TimeoutSeconds 5 -Condition { $script:Polls++; $script:Polls -ge 3 }) 'returns $true once the condition holds'
+Assert ($script:Polls -eq 3) 'stops polling right away'
+Assert (-not (Wait-Until -TimeoutSeconds 0.3 -Condition { $false })) 'returns $false on timeout'
+$lockFile = [IO.Path]::GetTempFileName()
+$hold = [IO.File]::Open($lockFile, 'Open', 'ReadWrite', 'None')
+$threw = $false
+try { Wait-FileUnlock -Path $lockFile -TimeoutSeconds 1 } catch { $threw = $_.Exception.Message -like '*still locked after 1s*' }
+Assert $threw 'Wait-FileUnlock throws while the file stays locked'
+$hold.Close()
+$threw = $false
+try { Wait-FileUnlock -Path $lockFile -TimeoutSeconds 1 } catch { $threw = $true }
+Assert (-not $threw) 'Wait-FileUnlock returns once the file is free'
+Remove-Item -LiteralPath $lockFile -Force
+
 # --- Stop-ClaudeServices CLI filter ---------------------------------------------
 Write-Host "`nStop-ClaudeServices"
 $desktop = 'C:\Program Files\WindowsApps\Claude_5.11492.5.0_x64__pzs8sxrjxfjjc\app\claude.exe'
@@ -122,14 +139,20 @@ $appCli  = 'C:\Users\u\AppData\Local\Claude-Data\claude_pzs8sxrjxfjjc\claude-cod
 $roamCli = 'C:\Users\u\AppData\Roaming\Claude\claude-code\2.1.0\claude.exe'
 $local   = 'C:\Users\u\.local\bin\claude.exe'
 $script:FakeProcs = @(
-    [pscustomobject]@{ Path = $desktop }, [pscustomobject]@{ Path = $appCli },
+    [pscustomobject]@{ Path = $desktop; Id = 11 }, [pscustomobject]@{ Path = $appCli },
     [pscustomobject]@{ Path = $roamCli }, [pscustomobject]@{ Path = $local },
     [pscustomobject]@{ Path = $null })
 $script:Stopped = @()
 function Get-WmiObject { param($Class) }
-function Start-Sleep { param($Seconds) }
+$script:Slept = 0
+$script:LingerPolls = 3
+function Start-Sleep { param($Seconds, $Milliseconds) $script:Slept += 1000 * $Seconds + $Milliseconds }
 function Get-Process {
-    [CmdletBinding()] param($Name)
+    [CmdletBinding()] param($Name, $Id)
+    if ($Id) {
+        if ($script:LingerPolls-- -gt 0) { return [pscustomobject]@{ Name = 'claude'; Id = 11 } }
+        return @()
+    }
     if ($Name -eq 'claude') { return $script:FakeProcs }
     return @()
 }
@@ -139,6 +162,7 @@ function Stop-Process {
 }
 $script:Logged = @()
 Stop-ClaudeServices
+Assert ($script:Slept -eq 300) "waits only until the killed processes are gone (slept: $($script:Slept) ms)"
 Assert ($script:Stopped -contains $desktop) 'stops the desktop app'
 Assert ($script:Stopped -contains $appCli)  'stops the CLI copies the desktop app runs (Claude-Data\...\claude-code)'
 Assert ($script:Stopped -contains $roamCli) 'stops CLI copies under Roaming\Claude\claude-code'
@@ -315,7 +339,7 @@ try {
     $regIdx = $pt.IndexOf('Register-AutoPatchFailure $ErrorMessage')
     $rbIdx  = $pt.IndexOf('Restore-Patch -IsRollback', [Math]::Max(0, $regIdx))
     Assert ($regIdx -gt 0 -and $rbIdx -gt $regIdx -and ($rbIdx - $regIdx) -lt 400) 'failure is recorded right before the rollback relaunches Claude'
-    Assert ($pt -match '(?s)Install-Patch\s*\r?\n\s*\} catch \{.*?Register-AutoPatchFailure') 'auto-mode catch records pre-transaction failures'
+    Assert ($pt -match '(?s)\{ \$null = Install-Patch \}\s*\r?\n\s*\} catch \{.*?Register-AutoPatchFailure \$_\.Exception\.Message') 'auto-mode catch records pre-transaction failures'
     Assert ($pt -match '(?s)Patch state recorded at.*?Clear-AutoPatchFailure') 'a recorded patch state clears the failure record'
 
     $wm = [regex]::Match([IO.File]::ReadAllText($patchPath), "(?s)\`$watcherBody = @'\r?\n(.*?)\r?\n'@")
@@ -334,13 +358,14 @@ try {
 
 # --- QuickEdit off in auto mode ----------------------------------------------------
 Write-Host "`nAuto-mode console"
-$autoBlock = [regex]::Match([IO.File]::ReadAllText($patchPath), '(?s)\nif \(\$Auto\) \{(.*?)\n\} else \{').Groups[1].Value
+$autoBlock = [regex]::Match([IO.File]::ReadAllText($patchPath), '(?s)\nif \(\$Auto -and -not \$GuiPreview\) \{(.*?)\n\} elseif \(').Groups[1].Value
 $offIdx  = $autoBlock.IndexOf('Set-ConsoleQuickEdit $false')
-$hostIdx = $autoBlock.IndexOf('Write-Host')
+$hostIdx = $autoBlock.IndexOf('Show-PatcherGui')
 $restIdx = $autoBlock.IndexOf('Set-ConsoleQuickEdit $true $savedConsoleMode')
 $readIdx = $autoBlock.IndexOf('Read-Host')
-Assert ($offIdx -ge 0 -and $offIdx -lt $hostIdx) 'QuickEdit is turned off before the first console write'
+Assert ($offIdx -ge 0 -and $offIdx -lt $hostIdx) 'QuickEdit is turned off before anything runs or is printed'
 Assert ($restIdx -gt $offIdx -and $restIdx -lt $readIdx) "the user's console mode is restored before the final prompt"
+Assert ($autoBlock -match '(?s)Show-PatcherGui -AutoApply.*if \(-not \$script:AutoRepatchRan\) \{ \$null = Invoke-AutoRepatch \}') 'auto mode opens the window, and falls back to one run in the console'
 Import-PatchFunction 'Set-ConsoleQuickEdit'
 $qe = $null; $threw = $false
 try { $qe = Set-ConsoleQuickEdit $false } catch { $threw = $true }
@@ -359,7 +384,7 @@ try {
     $script:HebrewUiFile = Join-Path $menuRoot 'hebrew-ui.txt'
     $script:ClaudeCodeHebrewFile = Join-Path $menuRoot 'claude-code-hebrew.txt'
     foreach ($n in 'ConvertTo-OnOff', 'Get-RtlConfig', 'Save-RtlConfig', 'Resolve-Rtl',
-                   'ConvertTo-HebrewUiState', 'Get-HebrewUiConfig', 'Save-HebrewUiConfig', 'Resolve-HebrewUi', 'Set-HebrewUiMenu',
+                   'ConvertTo-HebrewUiState', 'Get-HebrewUiConfig', 'Get-HebrewUiApplyId', 'Save-HebrewUiConfig', 'Resolve-HebrewUi', 'Set-HebrewUiMenu',
                    'Get-ClaudeCodeHebrewConfig', 'Save-ClaudeCodeHebrewConfig', 'Resolve-ClaudeCodeHebrew',
                    'Get-MenuSettingsKey', 'Write-MenuSetting', 'Wait-MenuEnter', 'Show-Menu') { Import-PatchFunction $n }
     function Write-Log { }
@@ -370,7 +395,13 @@ try {
     $script:HebrewUi = 'Menu'
     Assert ((Resolve-HebrewUi) -eq 'menu' -and (Get-HebrewUiConfig) -eq 'menu') '-HebrewUi menu is applied and persisted'
     $script:HebrewUi = 'on'
+    Assert ((Get-HebrewUiApplyId) -eq '1') 'Hebrew interface: no activation ID until it is switched on'
     Assert ((Resolve-HebrewUi) -eq 'auto') "-HebrewUi on means auto"
+    $firstId = Get-HebrewUiApplyId
+    Save-HebrewUiConfig 'auto'
+    Assert ($firstId -ne '1' -and (Get-HebrewUiApplyId) -eq $firstId) 'Hebrew interface: saving auto again keeps the activation ID'
+    Save-HebrewUiConfig 'off'; Start-Sleep -Milliseconds 30; Save-HebrewUiConfig 'auto'
+    Assert ((Get-HebrewUiApplyId) -ne $firstId) 'Hebrew interface: off and on again is a new activation'
     $script:HebrewUi = 'maybe'
     Assert ((Resolve-HebrewUi) -eq 'auto') 'an unknown -HebrewUi value keeps the saved choice'
     $script:HebrewUi = $null
@@ -420,6 +451,204 @@ try {
     $global:RtlStateDir = $savedStateDir
     Remove-Item -LiteralPath $menuRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+# --- Patcher window: text, XAML and the main-thread side (no window is opened) -------
+Write-Host "`nPatcher window"
+function Import-PatchVariable([string]$name) {
+    $a = $ast.Find({ param($n)
+        $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq "`$$name" }, $true)
+    if (-not $a) { throw "Assignment to `$$name not found in patch.ps1" }
+    . ([ScriptBlock]::Create($a.Extent.Text))
+    Set-Variable -Name $name -Scope Script -Value (Get-Variable -Name $name).Value
+}
+foreach ($v in 'PATCHER_GUI_FONT', 'PATCHER_GUI_STRINGS', 'PATCHER_GUI_LOG_HE', 'PATCHER_GUI_XAML', 'PatcherGuiScript') { Import-PatchVariable $v }
+foreach ($n in 'Expand-GuiFont', 'Get-GuiStrings', 'Get-GuiLogHebrew', 'Set-GuiSetting', 'Enable-GuiOutputMirror', 'Disable-GuiOutputMirror', 'Request-GuiConfirm',
+               'ConvertTo-ForceEnLocaleState', 'Get-ForceEnLocaleConfig', 'Save-ForceEnLocaleConfig',
+               'Get-CustomFontConfig', 'Save-CustomFontConfig', 'Get-BrowserFpConfig', 'Save-BrowserFpConfig') { Import-PatchFunction $n }
+
+$strings = Get-GuiStrings
+$enKeys = @($strings.en.PSObject.Properties.Name | Sort-Object)
+$heKeys = @($strings.he.PSObject.Properties.Name | Sort-Object)
+Assert ($enKeys.Count -gt 40 -and (($enKeys -join ',') -eq ($heKeys -join ','))) "strings: English and Hebrew have the same $($enKeys.Count) keys"
+Assert ($strings.he.apply -match '[\u0590-\u05FF]') 'strings: the Hebrew text is decoded from its \u escapes'
+$guiCode = $PatcherGuiScript.ToString()
+$used = @([regex]::Matches($guiCode, "\bT '([A-Za-z]+)'") | ForEach-Object { $_.Groups[1].Value }) +
+        @([regex]::Matches($guiCode, "= '([a-z][A-Za-z]+)'") | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -cmatch '[A-Z]' }) +
+        @([regex]::Matches($guiCode, "@\('[^']*', '([A-Za-z]+)'\)") | ForEach-Object { $_.Groups[1].Value }) +
+        @([regex]::Matches((Get-Content -Raw $patchPath), "Request-GuiConfirm '([A-Za-z]+)'") | ForEach-Object { 'ask' + $_.Groups[1].Value })
+$missing = @($used | Sort-Object -Unique | Where-Object { $_ -notin $enKeys })
+Assert ($missing.Count -eq 0) "strings: every key the window uses exists ($($missing -join ', '))"
+
+# The Hebrew log: every message the functions behind the window print or throw must
+# have a translation. Each is rebuilt from the source with {0}, {1}... for its variable
+# parts and pushed through the window's own translator.
+$sync = @{ LogHe = Get-GuiLogHebrew }
+$from = $guiCode.IndexOf('# --- Log translation (display only) ---')
+$to = $guiCode.IndexOf('function Set-LogDirection')
+. ([ScriptBlock]::Create($guiCode.Substring($from, $to - $from)))
+function Get-HebrewLine([string]$s) { return (@(Get-LogHebrew $s) | ForEach-Object { $_.Text }) -join '' }
+function Get-MessageTemplate($x) {
+    switch ($x.GetType().Name) {
+        'StringConstantExpressionAst' { return $x.Value }
+        'ExpandableStringExpressionAst' {
+            $src = $x.Extent.Text; $base = $x.Extent.StartOffset; $out = ''; $pos = 1
+            foreach ($v in ($x.NestedExpressions | Sort-Object { $_.Extent.StartOffset })) {
+                $at = $v.Extent.StartOffset - $base
+                if ($at -lt $pos) { continue }
+                $out += $src.Substring($pos, $at - $pos) + "{$($script:slot)}"; $script:slot++
+                $pos = $v.Extent.EndOffset - $base
+            }
+            $out += $src.Substring($pos, $src.Length - 1 - $pos)
+            return $out.Replace('`n', "`n").Replace('`"', '"').Replace('`$', '$').Replace('""', '"')
+        }
+        'ParenExpressionAst' { return (Get-MessageTemplate $x.Pipeline) }
+        'CommandExpressionAst' { return (Get-MessageTemplate $x.Expression) }
+        'PipelineAst' { if ($x.PipelineElements.Count -eq 1) { return (Get-MessageTemplate $x.PipelineElements[0]) } }
+        'BinaryExpressionAst' { if ("$($x.Operator)" -eq 'Plus') { return (Get-MessageTemplate $x.Left) + (Get-MessageTemplate $x.Right) }
+                                if ("$($x.Operator)" -eq 'Format') { return ((Get-MessageTemplate $x.Left) -replace '\{(\d+):[^}]*\}', '{$1}') } }
+    }
+    $script:slot++
+    return "{$($script:slot - 1)}"
+}
+# Text-menu screens and the window's own plumbing never reach the log pane.
+$notLogged = 'Show-Menu', 'Write-MenuSetting', 'Wait-MenuEnter', 'Set-CustomFontMenu', 'Set-ForceEnLocaleMenu', 'Set-HebrewUiMenu',
+             'Get-MenuPatchStatus', 'Write-Log', 'Write-Step', 'Write-Success', 'Write-Warn', 'Write-LogToFile', 'Show-PatcherGui', 'Enable-GuiOutputMirror'
+$seen = @{}; $untranslated = @()
+foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+    if ($fn.Name -in $notLogged) { continue }
+    foreach ($n in $fn.FindAll({ param($n) $n -is [System.Management.Automation.Language.ThrowStatementAst] -or
+            ($n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in 'Write-Log', 'Write-Step', 'Write-Success', 'Write-Warn', 'Write-Host') }, $true)) {
+        $arg = $null
+        if ($n -is [System.Management.Automation.Language.ThrowStatementAst]) { $arg = $n.Pipeline }
+        else {
+            for ($i = 1; $i -lt $n.CommandElements.Count; $i++) {
+                $c = $n.CommandElements[$i]
+                if ($c -isnot [System.Management.Automation.Language.CommandParameterAst]) { $arg = $c; break }
+                if ($c.ParameterName -ne 'NoNewline') { $i++ }
+            }
+        }
+        if (-not $arg) { continue }
+        $script:slot = 0
+        foreach ($line in ((Get-MessageTemplate $arg) -split "`n")) {
+            $line = ($line -replace '^\s*\[[*+!XV]\]\s*', '').Trim()
+            # Nothing to translate: separators, bare values, commands to copy.
+            if ($seen[$line] -or $line -notmatch '[A-Za-z]{2}' -or $line -match '^(irm |Get-AppxPackage )') { continue }
+            $seen[$line] = $true
+            if ((Get-HebrewLine $line) -notmatch '[\u0590-\u05FF]') { $untranslated += "$($fn.Name): $line" }
+        }
+    }
+}
+$untranslated | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+Assert ($seen.Count -gt 250 -and $untranslated.Count -eq 0) "log: all $($seen.Count) messages have Hebrew in src/patcher-gui-log-he.json"
+$p = @(Get-LogHebrew 'Restored app.asar')
+Assert ($p.Count -gt 1 -and @($p | Where-Object { $_.Ltr -and $_.Text -eq 'app.asar' }).Count -eq 1) 'log: a file name is kept, left-to-right'
+Assert ((Get-HebrewLine 'Restored app.asar from backup') -ne (Get-HebrewLine 'Restored app.asar')) 'log: the most specific template wins'
+Assert (@(Get-LogHebrew 'Some text nobody translated').Count -eq 0) 'log: an unknown line stays as it is'
+
+$names = @([regex]::Matches($PATCHER_GUI_XAML, 'x:Name="([A-Za-z0-9]+)"') | ForEach-Object { $_.Groups[1].Value })
+$refs = @([regex]::Matches($guiCode, '\$ui\.([A-Za-z0-9]+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+$unknown = @($refs | Where-Object { $_ -notin $names })
+Assert ($unknown.Count -eq 0) "XAML: every control the window script uses is named in it ($($unknown -join ', '))"
+$xamlOk = $false
+try {
+    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+    $w = [System.Windows.Markup.XamlReader]::Parse($PATCHER_GUI_XAML)
+    $xamlOk = $w -is [System.Windows.Window] -and $null -ne $w.FindName('LogBox')
+} catch { Write-Host "    $($_.Exception.Message)" -ForegroundColor DarkGray }
+Assert $xamlOk 'XAML: loads into a WPF window'
+
+$guiRoot = Join-Path ([IO.Path]::GetTempPath()) ("rtl-gui-" + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $guiRoot
+$savedStateDir = $global:RtlStateDir
+try {
+    $global:RtlStateDir = $guiRoot
+    foreach ($v in 'RtlFile', 'HebrewUiFile', 'ClaudeCodeHebrewFile', 'ForceEnLocaleFile', 'BrowserFpFile', 'CustomFontFile', 'CustomFontLegacy') {
+        Set-Variable -Name $v -Scope Script -Value (Join-Path $guiRoot "$v.txt")
+    }
+    $script:CustomFontNameRe  = '^[A-Za-z0-9][A-Za-z0-9 \-]{0,62}$'
+    $script:CustomFontScopeRe = '^(all|arabic|hebrew)$'
+    $script:CustomFontPlacementRe = '^(everywhere|settings)$'
+    $script:Warned = @()
+    function Write-Warn($m) { $script:Warned += $m }
+
+    $fontDir = Expand-GuiFont
+    $same = $true
+    foreach ($f in 'heebo-regular.ttf', 'heebo-semibold.ttf') {
+        $src = [System.IO.File]::ReadAllBytes((Join-Path (Split-Path -Parent $patchPath) "src\gui-font\$f"))
+        if (-not $fontDir -or [Convert]::ToBase64String([System.IO.File]::ReadAllBytes((Join-Path $fontDir $f))) -cne [Convert]::ToBase64String($src)) { $same = $false }
+    }
+    Assert $same 'window font: unpacked byte for byte from patch.ps1'
+    $faces = @([System.Windows.Media.Fonts]::GetFontFamilies((New-Object Uri ($fontDir + '\'))))
+    Assert ($faces.Count -eq 1 -and $faces[0].Source -match '#Heebo$') 'window font: WPF finds the Heebo family in it'
+    Assert ((Get-ForceEnLocaleConfig) -eq 'off') 'window layout left-to-right is off by default'
+    Set-GuiSetting @{ Key = 'rtl'; Value = 'off' }
+    Set-GuiSetting @{ Key = 'fp'; Value = 'on' }
+    Set-GuiSetting @{ Key = 'cc'; Value = 'on' }
+    Set-GuiSetting @{ Key = 'locale'; Value = 'en-US' }
+    Set-GuiSetting @{ Key = 'heui'; Value = 'menu' }
+    Assert ((Get-RtlConfig) -eq 'off' -and (Get-BrowserFpConfig) -eq 'on' -and (Get-ClaudeCodeHebrewConfig) -eq 'on' -and
+            (Get-ForceEnLocaleConfig) -eq 'en-US' -and (Get-HebrewUiConfig) -eq 'menu') 'settings: saved through the same Save-*Config functions'
+    Set-GuiSetting @{ Key = 'heui'; Value = 'bogus' }
+    Assert ((Get-HebrewUiConfig) -eq 'menu') 'settings: an unknown value is ignored'
+    Set-GuiSetting @{ Key = 'font'; Name = 'Heebo'; Scope = 'HEBREW' }
+    $f = Get-CustomFontConfig
+    Assert ($f.Name -eq 'Heebo' -and $f.Scope -eq 'hebrew' -and $f.Placement -eq 'everywhere') 'font: name and scope saved (placement defaults to everywhere)'
+    Set-GuiSetting @{ Key = 'font'; Name = 'Heebo'; Scope = 'hebrew'; Placement = 'Settings' }
+    Assert ((Get-CustomFontConfig).Placement -eq 'settings') "font: placement 'settings' saved"
+    Set-GuiSetting @{ Key = 'font'; Name = 'Heebo'; Scope = 'hebrew'; Placement = 'bogus' }
+    Assert ((Get-CustomFontConfig).Placement -eq 'everywhere') 'font: an unknown placement falls back to everywhere'
+    Set-GuiSetting @{ Key = 'font'; Name = "x'; alert(1)//"; Scope = 'all' }
+    Assert ((Get-CustomFontConfig).Name -eq 'Heebo' -and $script:Warned.Count -eq 1) 'font: an unsafe name is refused'
+    Set-GuiSetting @{ Key = 'font'; Name = ''; Scope = '' }
+    Assert (-not (Get-CustomFontConfig).Name) 'font: an empty name turns it off'
+
+    $script:GuiSync = [hashtable]::Synchronized(@{ Log = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'; Closed = $true })
+    Enable-GuiOutputMirror
+    $null = & { Write-Host 'mirrored' -ForegroundColor Green -NoNewline } 6>&1
+    Disable-GuiOutputMirror
+    $item = $null
+    Assert ($script:GuiSync.Log.TryDequeue([ref]$item) -and $item.Text -eq 'mirrored' -and $item.Color -eq 'Green' -and $item.NoNewline) 'Write-Host is mirrored to the window log with its color'
+    Assert ((Get-Command Write-Host).CommandType -eq 'Cmdlet' -and (Get-Command Write-Progress).CommandType -eq 'Cmdlet') 'the mirror is removed when the window closes'
+    Assert ((Request-GuiConfirm 'AutoRepatch') -eq $false) 'a question asked after the window closed answers no'
+    $script:GuiSync = $null
+} finally {
+    $global:RtlStateDir = $savedStateDir
+    Remove-Item -LiteralPath $guiRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# --- Launch lines: the elevated console says it is opening before patch.ps1 loads -----
+Write-Host "`nLaunch lines"
+$patchText = [IO.File]::ReadAllText($patchPath)
+$embedded = @{}
+foreach ($v in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+        $n.StringConstantType -eq 'SingleQuotedHereString' -and $n.Value -match '\$launch = ' }, $true)) {
+    $embedded[$(if ($v.Value -match 'function Invoke-AutoPatch') { 'watcher.ps1' } else { 'update.ps1' })] = $v.Value
+}
+$embedded['install.ps1'] = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $patchPath) 'install.ps1'))
+Assert ($embedded.Count -eq 3) 'launch: found in install.ps1, update.ps1 and watcher.ps1'
+$launchRoot = Join-Path ([IO.Path]::GetTempPath()) ("rtl launch o'test " + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $launchRoot
+try {
+    $stub = Join-Path $launchRoot 'claude_rtl_patch.ps1'
+    Set-Content -LiteralPath $stub -Encoding UTF8 -Value 'param([switch]$Auto, [string]$TrustedPubKey) "STUB auto=$Auto key=$TrustedPubKey"; exit'
+    foreach ($name in 'install.ps1', 'update.ps1', 'watcher.ps1') {
+        $tokens = $null; $errs = $null
+        $tree = [System.Management.Automation.Language.Parser]::ParseInput($embedded[$name], [ref]$tokens, [ref]$errs)
+        Assert ($errs.Count -eq 0) "launch: $name parses"
+        $tmpFile = $stub; $pubB64 = 'abc+/='; $ExpectedPubKey = $pubB64
+        foreach ($asg in $tree.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -in '$quotedFile', '$launch' }, $true)) {
+            . ([ScriptBlock]::Create($asg.Extent.Text))
+        }
+        $start = $tree.Find({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Start-Process' -and $n.Extent.Text -match 'launch' }, $true)
+        $lineArgs = & ([ScriptBlock]::Create($start.CommandElements[-1].Extent.Text))
+        $psi = New-Object System.Diagnostics.ProcessStartInfo 'powershell.exe', ($lineArgs -replace '-NoExit ', '')
+        $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.CreateNoWindow = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $out = $proc.StandardOutput.ReadToEnd(); $proc.WaitForExit()
+        $want = if ($name -eq 'install.ps1') { 'STUB auto=False key=abc+/=' } elseif ($name -eq 'update.ps1') { 'STUB auto=True key=abc+/=' } else { 'STUB auto=True key=' }
+        Assert ($out.IndexOf('Opening the patcher window') -ge 0 -and $out.IndexOf($want) -gt $out.IndexOf('Opening the patcher window')) "launch: $name prints the message, then runs patch.ps1 with its arguments"
+    }
+} finally { Remove-Item -LiteralPath $launchRoot -Recurse -Force -ErrorAction SilentlyContinue }
 
 # --- Claude Code in Hebrew: install, run the installed hook, remove -------------------
 Write-Host "`nClaude Code in Hebrew (end to end)"
@@ -480,6 +709,50 @@ process.stdout.write(execSync(cmd, { input: fs.readFileSync(inputFile), shell: '
 } finally {
     $global:RtlStateDir = $savedStateDir
     Remove-Item -LiteralPath $ccRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# --- Custom font placement (everywhere | settings) ------------------------------------
+Write-Host "`nCustom font placement"
+$cfRoot = Join-Path ([IO.Path]::GetTempPath()) ("rtl-font-" + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $cfRoot
+$savedStateDir = $global:RtlStateDir
+try {
+    $global:RtlStateDir = $cfRoot
+    foreach ($v in 'CustomFontNameRe', 'CustomFontScopeRe', 'CustomFontPlacementRe') {
+        $asg = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+            $n.Left.Extent.Text -eq "`$script:$v" }, $true)
+        . ([ScriptBlock]::Create($asg.Extent.Text))
+    }
+    $script:CustomFontFile = Join-Path $cfRoot 'custom-font.txt'
+    $script:CustomFontLegacy = Join-Path $cfRoot 'arabic-font.txt'
+    $script:CustomFontStageKey = 'HKCU:\Software\ClaudeRtlPatch-test-does-not-exist'
+    foreach ($n in 'Get-CustomFontConfig', 'Save-CustomFontConfig', 'Resolve-CustomFont') { Import-PatchFunction $n }
+    function Write-Log { }
+    function Write-Warn { }
+    $script:CustomFont = $null; $script:CustomFontScope = $null; $script:CustomFontPlacement = $null
+
+    [IO.File]::WriteAllText($script:CustomFontFile, "Heebo`nhebrew")
+    $c = Get-CustomFontConfig
+    Assert ($c.Name -eq 'Heebo' -and $c.Scope -eq 'hebrew' -and $c.Placement -eq 'everywhere') 'a two-line config (older patcher) reads as placement everywhere'
+    $script:CustomFontPlacement = 'Settings'
+    $r = Resolve-CustomFont
+    Assert ($r.Name -eq 'Heebo' -and $r.Placement -eq 'settings') '-CustomFontPlacement settings alone keeps the saved font'
+    Assert ((Get-CustomFontConfig).Placement -eq 'settings') '... and is persisted'
+    $script:CustomFontPlacement = 'sometimes'
+    Assert ((Resolve-CustomFont).Placement -eq 'settings') 'an unknown placement keeps the saved one'
+    $script:CustomFontPlacement = $null
+    $script:CustomFont = 'Rubik'
+    $r = Resolve-CustomFont
+    Assert ($r.Name -eq 'Rubik' -and $r.Scope -eq 'hebrew' -and $r.Placement -eq 'settings') 'a new font keeps the saved scope and placement'
+    Save-CustomFontConfig 'Rubik' 'all' 'x"); }'
+    Assert ((Get-CustomFontConfig).Placement -eq 'everywhere') 'Save-CustomFontConfig never writes an unknown placement'
+    $script:CustomFont = 'none'
+    $r = Resolve-CustomFont
+    Assert (-not $r.Name -and $r.Placement -eq 'everywhere' -and -not (Test-Path $script:CustomFontFile)) "'none' clears the font and its placement"
+} finally {
+    $script:CustomFont = $null; $script:CustomFontScope = $null; $script:CustomFontPlacement = $null
+    $global:RtlStateDir = $savedStateDir
+    Remove-Item -LiteralPath $cfRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($failures -gt 0) { Write-Host "`n$failures check(s) failed." -ForegroundColor Red; exit 1 }

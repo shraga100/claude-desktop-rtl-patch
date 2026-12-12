@@ -12,6 +12,7 @@ param(
     [Alias('ArabicScriptFont')]
     [string]$CustomFont,
     [string]$CustomFontScope,
+    [string]$CustomFontPlacement,
     [Alias('BrowserFP')]
     [string]$FixBrowserFingerprint,
     [Alias('EnglishLocale')]
@@ -21,7 +22,14 @@ param(
     [Alias('Hebrew')]
     [string]$HebrewUi,
     [Alias('CodeHebrew')]
-    [string]$ClaudeCodeHebrew
+    [string]$ClaudeCodeHebrew,
+    # The patcher opens a window by default; -Console keeps the text menu.
+    [switch]$Console,
+    # Window language: en or he (default: the last choice, else the Windows language).
+    [string]$GuiLanguage,
+    # Opens the window without admin rights and with every action simulated, to
+    # check its layout. Nothing on the computer is changed.
+    [switch]$GuiPreview
 )
 
 # Env-var fallback for `irm | iex` invocations where param binding is not possible.
@@ -29,11 +37,14 @@ if (-not $Auto -and $env:CLAUDE_RTL_AUTO -eq '1') { $Auto = $true }
 if (-not $CustomFont -and $env:CLAUDE_RTL_CUSTOM_FONT) { $CustomFont = $env:CLAUDE_RTL_CUSTOM_FONT }
 if (-not $CustomFont -and $env:CLAUDE_RTL_ARABIC_FONT) { $CustomFont = $env:CLAUDE_RTL_ARABIC_FONT }
 if (-not $CustomFontScope -and $env:CLAUDE_RTL_CUSTOM_FONT_SCOPE) { $CustomFontScope = $env:CLAUDE_RTL_CUSTOM_FONT_SCOPE }
+if (-not $CustomFontPlacement -and $env:CLAUDE_RTL_CUSTOM_FONT_PLACEMENT) { $CustomFontPlacement = $env:CLAUDE_RTL_CUSTOM_FONT_PLACEMENT }
 if (-not $FixBrowserFingerprint -and $env:CLAUDE_RTL_BROWSER_FP) { $FixBrowserFingerprint = $env:CLAUDE_RTL_BROWSER_FP }
 if (-not $ForceEnglishLocale -and $env:CLAUDE_RTL_FORCE_EN_LOCALE) { $ForceEnglishLocale = $env:CLAUDE_RTL_FORCE_EN_LOCALE }
 if (-not $Rtl -and $env:CLAUDE_RTL_TEXT) { $Rtl = $env:CLAUDE_RTL_TEXT }
 if (-not $HebrewUi -and $env:CLAUDE_RTL_HEBREW_UI) { $HebrewUi = $env:CLAUDE_RTL_HEBREW_UI }
 if (-not $ClaudeCodeHebrew -and $env:CLAUDE_RTL_CLAUDE_CODE_HEBREW) { $ClaudeCodeHebrew = $env:CLAUDE_RTL_CLAUDE_CODE_HEBREW }
+if (-not $Console -and $env:CLAUDE_RTL_CONSOLE -eq '1') { $Console = $true }
+if (-not $GuiLanguage -and $env:CLAUDE_RTL_GUI_LANGUAGE) { $GuiLanguage = $env:CLAUDE_RTL_GUI_LANGUAGE }
 
 # Passed as a PARAMETER, not an env var: env vars don't survive the UAC elevation
 # boundary. Mirror it into the env var the rest of the script reads.
@@ -44,23 +55,27 @@ if ($TrustedPubKey) { $env:CLAUDE_RTL_TRUSTED_PUBKEY = $TrustedPubKey }
 # Supports both file execution and irm|iex piped execution
 # -----------------------------------------------------------------------------
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $IsAdmin) {
+if (-not $IsAdmin -and -not $GuiPreview) {
     Write-Host "Requesting Administrator privileges..." -ForegroundColor Yellow
     # -CustomFont/-CustomFontScope would be lost across the update.ps1/install.ps1
     # delegation (parameters aren't forwarded and env vars don't survive the UAC
     # boundary), so stage them in HKCU -- shared with the elevated same-user child,
     # which consumes and deletes them. HKCU is standard-user-writable, so the staged
     # values are treated as UNTRUSTED and sanitized before they touch the payload.
-    if ($CustomFont -or $CustomFontScope -or $FixBrowserFingerprint -or $ForceEnglishLocale -or $Rtl -or $HebrewUi -or $ClaudeCodeHebrew) {
+    if ($CustomFont -or $CustomFontScope -or $CustomFontPlacement -or $FixBrowserFingerprint -or $ForceEnglishLocale -or $Rtl -or $HebrewUi -or $ClaudeCodeHebrew -or $Console -or $GuiLanguage) {
         try {
             New-Item -Path 'HKCU:\Software\ClaudeRtlPatch' -Force | Out-Null
             if ($CustomFont)      { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'CustomFontPending' -Value $CustomFont }
             if ($CustomFontScope) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'CustomFontScopePending' -Value $CustomFontScope }
+            if ($CustomFontPlacement) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'CustomFontPlacementPending' -Value $CustomFontPlacement }
             if ($FixBrowserFingerprint) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'BrowserFpPending' -Value $FixBrowserFingerprint }
             if ($ForceEnglishLocale) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'ForceEnLocalePending' -Value $ForceEnglishLocale }
             if ($Rtl) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'RtlPending' -Value $Rtl }
             if ($HebrewUi) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'HebrewUiPending' -Value $HebrewUi }
             if ($ClaudeCodeHebrew) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'ClaudeCodeHebrewPending' -Value $ClaudeCodeHebrew }
+            if ($Console) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'ConsolePending' -Value '1' }
+            # A preference, not a one-shot request: the window reads it on every run.
+            if ($GuiLanguage -in 'en', 'he') { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'GuiLanguage' -Value $GuiLanguage }
         } catch {
             Write-Host "Could not stage -CustomFont for the elevated run: $($_.Exception.Message)" -ForegroundColor Yellow
         }
@@ -138,6 +153,11 @@ $RTL_INJECTION_CODE = @'
         if (CUSTOM_FONT.indexOf('__') === 0) CUSTOM_FONT = '';
         var CUSTOM_FONT_SCOPE = '__RTL_CUSTOM_FONT_SCOPE__';
         if (CUSTOM_FONT_SCOPE.indexOf('__') === 0) CUSTOM_FONT_SCOPE = 'arabic';
+        // Where the font is switched on: 'everywhere' (always, over Claude's own font
+        // choice) or 'settings' (only when Claude's Settings > Appearance > Interface
+        // font is "System"). Anything else, unreplaced included, is 'everywhere'.
+        var CUSTOM_FONT_PLACEMENT = '__RTL_CUSTOM_FONT_PLACEMENT__';
+        if (CUSTOM_FONT_PLACEMENT !== 'settings') CUSTOM_FONT_PLACEMENT = 'everywhere';
         // 'off' (patch.ps1 -Rtl off): only the custom font is applied, and text
         // direction is left to Claude. Anything else, unreplaced included, is on.
         var RTL_TEXT = '__RTL_TEXT_MODE__' !== 'off';
@@ -275,6 +295,13 @@ function textDir(text, isRtlNow) {
     return rtlShare(text) > (isRtlNow ? RTL_SHARE_KEEP : RTL_SHARE) ? 'rtl' : 'ltr';
 }
 
+// Whether some lines read RTL and others LTR. Judged like whole blocks, so a Hebrew
+// line that merely opens in Latin ("React <Hebrew>") does not count as an LTR one.
+function hasMixedLines(text) {
+    var dirs = text.split('\n').map(function(line) { return textDir(line); });
+    return dirs.indexOf('rtl') !== -1 && dirs.indexOf('ltr') !== -1;
+}
+
 // Classify a table cell's direction. A cell is RTL if it *contains* any RTL char
 // (header labels often start with a Latin term yet belong to a Hebrew column, so
 // first-strong is too weak here). Neutral cells return null so they don't sway
@@ -325,21 +352,12 @@ function majorityDir(dirs) {
             return out;
         }
 
-        // Lines in both scripts: no single direction is right, so let each line pick its own.
-        function hasMixedLines(text) {
-            var rtl = false, ltr = false;
-            text.split('\n').forEach(function(line) {
-                var d = firstStrong(line);
-                if (d === 'rtl') rtl = true; else if (d === 'ltr') ltr = true;
-            });
-            return rtl && ltr;
-        }
-
         function fixBlock(el) {
             if (el.closest(SKIP_SEL) || isNativeRtl(el)) return;
             // A quote sides with its first paragraph, as in Claude's own rule.
             var quote = el.tagName === 'BLOCKQUOTE';
             var text = proseText(quote && el.firstElementChild || el);
+            // Lines in both scripts: no single direction is right, so each line picks its own.
             if (hasRTL(text) && !quote && text.indexOf('\n') !== -1 && hasMixedLines(text)) {
                 unstamp(el);
                 setAttr(el, SPLIT_FLAG, '1');
@@ -441,9 +459,11 @@ function majorityDir(dirs) {
         // font-family declaration is re-declared verbatim in a shadow stylesheet with
         // the scoped family prepended -- appended last so source order settles the
         // tie. Idempotent; re-run as the SPA's split CSS chunks arrive.
-        function injectCustomFont() {
-            if (!CUSTOM_FONT || !document.head || !document.body) return;
-            var FAM = 'claude-rtl-custom';
+        var CUSTOM_FAM = 'claude-rtl-custom';
+        var CUSTOM_FONT_STYLE_ID = 'claude-rtl-custom-font';
+
+        // The scoped family: @font-face rules named CUSTOM_FAM, one per weight.
+        function customFontFaces() {
             var RANGES = {
                 arabic: 'U+0600-06FF,U+0750-077F,U+08A0-08FF,U+FB50-FDFF,U+FE70-FEFF',
                 hebrew: 'U+0590-05FF,U+FB1D-FB4F'
@@ -452,16 +472,74 @@ function majorityDir(dirs) {
             // glyph the font supplies; glyphs it lacks fall through to the next family.
             var range = RANGES[CUSTOM_FONT_SCOPE] || '';
             var css = [];
-
             // Weight-specific faces via full + PostScript names (the static-TTF naming
             // convention Vazirmatn and most families follow). A missing name just makes
             // local() fail and the browser synthesize from the closest weight.
             [['', 'Regular', '400'], [' Medium', 'Medium', '500'],
              [' SemiBold', 'SemiBold', '600'], [' Bold', 'Bold', '700']].forEach(function(w) {
-                css.push('@font-face{font-family:"' + FAM + '";src:local("' + CUSTOM_FONT + w[0] +
+                css.push('@font-face{font-family:"' + CUSTOM_FAM + '";src:local("' + CUSTOM_FONT + w[0] +
                     '"),local("' + CUSTOM_FONT + '-' + w[1] + '");font-weight:' + w[2] +
                     (range ? ';unicode-range:' + range : '') + '}');
             });
+            return css;
+        }
+
+        // Writes the shadow sheet and keeps it last in the document. It goes after
+        // <body>, not into <head>: claude.ai loads its CSS via <link>s inside <body>,
+        // which would otherwise follow us in document order and win ties.
+        function writeCustomFontSheet(text) {
+            var el = document.getElementById(CUSTOM_FONT_STYLE_ID);
+            if (!el) {
+                el = document.createElement('style');
+                el.id = CUSTOM_FONT_STYLE_ID;
+            }
+            var root = document.documentElement;
+            if (el.textContent !== text || el.parentNode !== root || el.nextSibling) {
+                el.textContent = text;
+                root.appendChild(el);
+            }
+        }
+
+        // placement 'settings': the font becomes what Claude's own "System" font
+        // choice shows (Settings > Appearance > Interface font; Response font follows
+        // with "Match interface"). Every font choice other than Anthropic Sans sets
+        // <html data-font="system">, whose sans stack is var(--cds-font-system); so
+        // only that one variable is redefined, with the scoped family in front of
+        // Claude's own system stack. Claude's menus keep working: picking anything
+        // else turns the font off. If Claude renames the variable this does nothing.
+        // The label of the "System" entry gains the font name via ::after (CSS only,
+        // no React-owned text is touched). !important + html:root:root beat
+        // html[data-cjk-order], which redefines the variable on <html>.
+        function injectCustomFontSlot() {
+            if (!CUSTOM_FONT || !document.documentElement) return;
+            var root = document.documentElement;
+            // Read Claude's own stack with our sheet switched off, or re-runs would
+            // read back our override (and miss Claude's CSS arriving late).
+            var own = document.getElementById(CUSTOM_FONT_STYLE_ID);
+            var sys = '';
+            try {
+                if (own && own.sheet) own.sheet.disabled = true;
+                sys = getComputedStyle(root).getPropertyValue('--cds-font-system') || '';
+            } catch (e) {
+            } finally {
+                try { if (own && own.sheet) own.sheet.disabled = false; } catch (e) {}
+            }
+            sys = sys.trim();
+            if (!sys || sys.indexOf(CUSTOM_FAM) !== -1 || /[{};]/.test(sys)) {
+                sys = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+            }
+            var css = customFontFaces();
+            css.push('html:root:root,html:root:root[data-cjk-order]{--cds-font-system:"' + CUSTOM_FAM + '",' + sys + ' !important}');
+            // "System" entry of the font menus (item and closed button): rendered as
+            // <span class="block truncate" style="font-family: var(--font-system)">.
+            css.push('span.truncate[style*="var(--font-system)"]::after{content:" \\00b7  ' + CUSTOM_FONT + '"}');
+            writeCustomFontSheet(css.join(''));
+        }
+
+        function injectCustomFont() {
+            if (!CUSTOM_FONT || !document.head || !document.body) return;
+            var FAM = CUSTOM_FAM;
+            var css = customFontFaces();
 
             // Baseline for text that gets its stack purely by inheritance from <body>.
             // Strip our own family before re-reading, or re-runs would stack it up.
@@ -512,37 +590,26 @@ function majorityDir(dirs) {
             }
             for (var si = 0; si < document.styleSheets.length; si++) {
                 var sheet = document.styleSheets[si];
-                if (sheet.ownerNode && sheet.ownerNode.id === 'claude-rtl-custom-font') continue;
+                if (sheet.ownerNode && sheet.ownerNode.id === CUSTOM_FONT_STYLE_ID) continue;
                 var rules;
                 try { rules = sheet.cssRules; } catch (e) { continue; } // cross-origin
                 if (rules) scanRules(rules, '', '');
             }
 
-            var text = css.join('');
-            var el = document.getElementById('claude-rtl-custom-font');
-            if (!el) {
-                el = document.createElement('style');
-                el.id = 'claude-rtl-custom-font';
-            }
-            // (Re-)append so the shadow sheet stays behind late-loaded chunk CSS. It goes
-            // after <body>, not into <head>: claude.ai loads its CSS via <link>s inside
-            // <body>, which would otherwise follow us in document order and win ties.
-            var root = document.documentElement;
-            if (el.textContent !== text || el.parentNode !== root || el.nextSibling) {
-                el.textContent = text;
-                root.appendChild(el);
-            }
+            // (Re-)append so the shadow sheet stays behind late-loaded chunk CSS.
+            writeCustomFontSheet(css.join(''));
         }
 
         function init() {
             if (RTL_TEXT) injectStyles();
             if (CUSTOM_FONT) {
-                injectCustomFont();
+                var applyFont = CUSTOM_FONT_PLACEMENT === 'settings' ? injectCustomFontSlot : injectCustomFont;
+                applyFont();
                 // The SPA's stylesheets stream in after DOMContentLoaded; re-scan on a
                 // tapering schedule instead of observing (cheap, self-terminating).
-                [1500, 4000, 10000, 25000].forEach(function(d) { setTimeout(injectCustomFont, d); });
+                [1500, 4000, 10000, 25000].forEach(function(d) { setTimeout(applyFont, d); });
                 if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
-                    document.fonts.ready.then(function() { injectCustomFont(); });
+                    document.fonts.ready.then(function() { applyFont(); });
                 }
             }
             if (!RTL_TEXT) return;
@@ -816,18 +883,37 @@ $HEBREW_UI_CODE = @'
         }
 
         // localStorage writes before claude.ai's first-paint script picks a locale.
-        // "auto" switches to Hebrew ONCE (remembering the previous choice); after
-        // that the user's own pick in the language menu is respected.
-        function planLocaleStorage(mode, ls) {
+        // "auto" switches to Hebrew ONCE per activation (applyId; remembering the
+        // previous choice); after that the user's own pick in the language menu is
+        // respected, until the option is turned off and on again.
+        function planLocaleStorage(mode, ls, applyId) {
+            var id = applyId && String(applyId).indexOf('__') !== 0 ? String(applyId) : '1';
             var plan = { set: {}, remove: [] };
             function get(k) { return ls && typeof ls[k] === 'string' ? ls[k] : null; }
-            if (mode === 'auto' && get(LS_APPLIED) !== '1') {
+            if (mode === 'auto' && get(LS_APPLIED) !== id) {
                 plan.set[LS_PREV] = JSON.stringify({ locale: get(SPA_LOCALE), source: get(SPA_SOURCE) });
-                plan.set[LS_APPLIED] = '1';
+                plan.set[LS_APPLIED] = id;
                 plan.set[SPA_LOCALE] = LOCALE;
                 plan.set[SPA_SOURCE] = 'user_choice';
             }
             return plan;
+        }
+
+        // keepLtr (window layout option on): CSS for Hebrew text in an LTR page. Each
+        // text box orders its words by its own content while staying on the left side;
+        // chats, editors and code are left alone. A first, low-priority layer, so
+        // Claude's own alignment (centered text, for example) still wins.
+        function ltrLayoutCss() {
+            var H = ':root:lang(he) ';
+            var SKIP = ':not([dir],[dir] *,[contenteditable],[contenteditable] *,pre,pre *,code,kbd,kbd *,svg,svg *,.katex,.katex *,.whitespace-pre)';
+            return '@layer claude-rtl-ltr-layout{' +
+                H + 'body{text-align:left}' +
+                H + ':where([dir="rtl"],[contenteditable],textarea){text-align:start}' +
+                H + '.text-start:not([dir="rtl"] *,[contenteditable] *){text-align:left!important}' +
+                H + 'body :where(div,p,span,label,button,a,h1,h2,h3,h4,h5,h6,li,td,th,legend,summary,output)' + SKIP +
+                '{unicode-bidi:plaintext!important}' +
+                H + '::placeholder,' + H + '[contenteditable]::before,' + H + '[contenteditable] ::before{unicode-bidi:plaintext!important}' +
+                H + 'input::placeholder{text-align:left}}';
         }
 
         function isProfileUrl(url, base) {
@@ -862,7 +948,7 @@ $HEBREW_UI_CODE = @'
             LOCALE: LOCALE, LS_APPLIED: LS_APPLIED, LS_PREV: LS_PREV, SPA_LOCALE: SPA_LOCALE, SPA_SOURCE: SPA_SOURCE,
             normalizeMode: normalizeMode, parseCatalogLocales: parseCatalogLocales, isBootstrapUrl: isBootstrapUrl,
             isReleasedList: isReleasedList, addLocaleToFeatures: addLocaleToFeatures, findFeatures: findFeatures,
-            rewriteBootstrapText: rewriteBootstrapText, planLocaleStorage: planLocaleStorage,
+            rewriteBootstrapText: rewriteBootstrapText, planLocaleStorage: planLocaleStorage, ltrLayoutCss: ltrLayoutCss,
             isProfileUrl: isProfileUrl, isLocaleOnlyUpdate: isLocaleOnlyUpdate, profileWithLocale: profileWithLocale
         };
         if (cfg && cfg.exportOnly) return api;
@@ -877,6 +963,35 @@ $HEBREW_UI_CODE = @'
         var mode = normalizeMode(cfg && cfg.mode);
         if (mode === 'off') return;
 
+        // For an RTL interface language claude.ai sets <html dir="rtl">, which moves the
+        // sidebar to the right whatever the app locale is. With the window layout option
+        // on, that one assignment is ignored; everything that mirrors follows it.
+        function keepLayoutLtr() {
+            var proto = window.HTMLElement.prototype;
+            var dir = Object.getOwnPropertyDescriptor(proto, 'dir');
+            if (!dir || !dir.set || !dir.configurable) return;
+            Object.defineProperty(proto, 'dir', {
+                configurable: true, enumerable: dir.enumerable, get: dir.get,
+                set: function (v) {
+                    if (v === 'rtl' && this === document.documentElement) return;
+                    dir.set.call(this, v);
+                }
+            });
+            function addCss() {
+                if (!document.head) return false;
+                var s = document.createElement('style');
+                s.id = 'claude-rtl-ltr-layout';
+                s.textContent = ltrLayoutCss();
+                document.head.prepend(s); // first, so its layer is the weakest
+                return true;
+            }
+            if (!addCss()) {
+                var mo = new MutationObserver(function () { if (addCss()) mo.disconnect(); });
+                mo.observe(document, { childList: true, subtree: true });
+            }
+        }
+        try { if (cfg.keepLtr) keepLayoutLtr(); } catch (_) {}
+
         var store = null;
         try { store = window.localStorage; } catch (_) {}
         function lsGet(k) { try { return store ? store.getItem(k) : null; } catch (_) { return null; } }
@@ -886,7 +1001,7 @@ $HEBREW_UI_CODE = @'
                 var plan = planLocaleStorage(mode, {
                     'claude-rtl-patch:hebrew-ui-applied': lsGet(LS_APPLIED),
                     'spa:locale': lsGet(SPA_LOCALE), 'spa:locale-source': lsGet(SPA_SOURCE)
-                });
+                }, cfg.applyId);
                 Object.keys(plan.set).forEach(function (k) { store.setItem(k, plan.set[k]); });
                 plan.remove.forEach(function (k) { store.removeItem(k); });
             }
@@ -990,7 +1105,7 @@ $HEBREW_UI_CODE = @'
         if (window.__claudeRtlHebrewUiPreload) return; // once per window, like the RTL payload
         window.__claudeRtlHebrewUiPreload = true;
         if (window.top !== window || location.hostname !== 'claude.ai') return;
-        var cfg = { mode: '__HEBREW_UI_MODE__' };
+        var cfg = { mode: '__HEBREW_UI_MODE__', keepLtr: '__HEBREW_UI_KEEP_LTR__' === 'on', applyId: '__HEBREW_UI_APPLY_ID__' };
         if (cfg.mode.indexOf('__') === 0) return; // unreplaced placeholder: stay off
         var electron = require('electron');
         if (process.contextIsolated === false) { claudeHebrewUi(cfg); return; }
@@ -2571,10 +2686,16 @@ $script:CustomFontNameRe   = '^[A-Za-z0-9][A-Za-z0-9 \-]{0,62}$'
 # The scope is spliced into the payload too, so it gets the same whitelisting.
 $script:CustomFontScopeRe  = '^(all|arabic|hebrew)$'
 $script:CustomFontScopeDesc = @{ all = 'all text'; arabic = 'Arabic/Persian text only'; hebrew = 'Hebrew text only' }
+# Where the font is switched on (spliced into the payload, so whitelisted too):
+# 'everywhere' = always, over Claude's own font choice; 'settings' = only while
+# Claude's Settings > Appearance > Interface font is "System".
+$script:CustomFontPlacementRe = '^(everywhere|settings)$'
+$script:CustomFontPlacementDesc = @{ everywhere = 'always on'; settings = 'on via Claude Settings > Interface font > System' }
 
 function Get-CustomFontConfig {
-    # Persisted config: line 1 = family name, line 2 = scope. The v1 file
-    # (arabic-font.txt, name only, implicit arabic scope) is migrated on read.
+    # Persisted config: line 1 = family name, line 2 = scope, line 3 = placement
+    # (missing in older files = 'everywhere'). The v1 file (arabic-font.txt, name
+    # only, implicit arabic scope) is migrated on read.
     if (-not (Test-Path $script:CustomFontFile) -and (Test-Path $script:CustomFontLegacy)) {
         try {
             $legacy = ([System.IO.File]::ReadAllText($script:CustomFontLegacy)).Trim()
@@ -2582,32 +2703,36 @@ function Get-CustomFontConfig {
             Remove-Item -LiteralPath $script:CustomFontLegacy -Force -ErrorAction SilentlyContinue
         } catch { }
     }
-    $cfg = @{ Name = ''; Scope = '' }
+    $cfg = @{ Name = ''; Scope = ''; Placement = 'everywhere' }
     if (Test-Path $script:CustomFontFile) {
         try {
             $lines = @([System.IO.File]::ReadAllLines($script:CustomFontFile))
             if ($lines.Count -ge 1 -and $lines[0].Trim() -match $script:CustomFontNameRe)  { $cfg.Name  = $lines[0].Trim() }
             if ($lines.Count -ge 2 -and $lines[1].Trim() -imatch $script:CustomFontScopeRe) { $cfg.Scope = $lines[1].Trim().ToLowerInvariant() }
+            if ($lines.Count -ge 3 -and $lines[2].Trim() -imatch $script:CustomFontPlacementRe) { $cfg.Placement = $lines[2].Trim().ToLowerInvariant() }
             if (-not $cfg.Name) { Write-Warn "Persisted custom-font config is invalid; ignoring it." }
         } catch { }
     }
     return $cfg
 }
 
-function Save-CustomFontConfig([string]$name, [string]$scope) {
+function Save-CustomFontConfig([string]$name, [string]$scope, [string]$placement = 'everywhere') {
+    if ($placement -notmatch $script:CustomFontPlacementRe) { $placement = 'everywhere' }
     if (-not (Test-Path $global:RtlStateDir)) { New-Item -ItemType Directory -Path $global:RtlStateDir -Force | Out-Null }
-    [System.IO.File]::WriteAllText($script:CustomFontFile, "$name`n$scope", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($script:CustomFontFile, "$name`n$scope`n$placement", [System.Text.UTF8Encoding]::new($false))
 }
 
-# Resolves the custom font for this run: explicit -CustomFont/-CustomFontScope beat
-# values staged in HKCU by a pre-elevation invocation, which beat the per-machine
-# config persisted in the protected state dir (what keeps the choice across auto
-# re-patches after Claude updates). 'none' clears the persisted config. Returns
-# @{ Name; Scope } with Name = '' when the feature is off. Every source --
-# including the persisted file -- is validated before use.
+# Resolves the custom font for this run: explicit -CustomFont/-CustomFontScope/
+# -CustomFontPlacement beat values staged in HKCU by a pre-elevation invocation,
+# which beat the per-machine config persisted in the protected state dir (what
+# keeps the choice across auto re-patches after Claude updates). 'none' clears the
+# persisted config. Returns @{ Name; Scope; Placement } with Name = '' when the
+# feature is off. Every source -- including the persisted file -- is validated
+# before use.
 function Resolve-CustomFont {
     $name  = $script:CustomFont
     $scope = $script:CustomFontScope
+    $place = $script:CustomFontPlacement
     $src   = '-CustomFont parameter'
 
     if (-not $name) {
@@ -2621,15 +2746,27 @@ function Resolve-CustomFont {
             $scope = (Get-ItemProperty -Path $script:CustomFontStageKey -Name 'CustomFontScopePending' -ErrorAction Stop).CustomFontScopePending
         } catch { $scope = $null }
     }
+    if (-not $place) {
+        try {
+            $place = (Get-ItemProperty -Path $script:CustomFontStageKey -Name 'CustomFontPlacementPending' -ErrorAction Stop).CustomFontPlacementPending
+        } catch { $place = $null }
+    }
     # Consume the stage unconditionally so a stale (or hostile) HKCU value can't
     # flip a later auto re-patch run.
-    Remove-ItemProperty -Path $script:CustomFontStageKey -Name 'CustomFontPending', 'CustomFontScopePending' -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $script:CustomFontStageKey -Name 'CustomFontPending', 'CustomFontScopePending', 'CustomFontPlacementPending' -ErrorAction SilentlyContinue
 
     if ($scope) {
         if ($scope -imatch $script:CustomFontScopeRe) { $scope = $scope.ToLowerInvariant() }
         else {
             Write-Warn "Ignoring font scope '$scope': must be 'all', 'arabic' or 'hebrew'."
             $scope = $null
+        }
+    }
+    if ($place) {
+        if ($place -imatch $script:CustomFontPlacementRe) { $place = $place.ToLowerInvariant() }
+        else {
+            Write-Warn "Ignoring font placement '$place': must be 'everywhere' or 'settings'."
+            $place = $null
         }
     }
 
@@ -2639,7 +2776,7 @@ function Resolve-CustomFont {
         if ($name -ieq 'none') {
             Remove-Item -LiteralPath $script:CustomFontFile -Force -ErrorAction SilentlyContinue
             Write-Log "Custom font disabled ('none'); persisted config cleared."
-            return @{ Name = ''; Scope = 'arabic' }
+            return @{ Name = ''; Scope = 'arabic'; Placement = 'everywhere' }
         }
         if ($name -notmatch $script:CustomFontNameRe) {
             Write-Warn "Ignoring custom font '$name' ($src): only letters, digits, spaces and hyphens are allowed (max 63 chars)."
@@ -2647,20 +2784,21 @@ function Resolve-CustomFont {
         }
     }
 
-    $isNew = [bool]$name -or [bool]$scope
+    $isNew = [bool]$name -or [bool]$scope -or [bool]$place
     if (-not $name)  { $name  = $saved.Name }
     if (-not $scope) { $scope = if ($saved.Scope) { $saved.Scope } else { 'arabic' } }
-    if (-not $name)  { return @{ Name = ''; Scope = $scope } }
+    if (-not $place) { $place = $saved.Placement }
+    if (-not $name)  { return @{ Name = ''; Scope = $scope; Placement = $place } }
 
     if ($isNew) {
         try {
-            Save-CustomFontConfig $name $scope
-            Write-Log "Custom font '$name' (scope: $scope, $src) persisted for future re-patches."
+            Save-CustomFontConfig $name $scope $place
+            Write-Log "Custom font '$name' (scope: $scope, placement: $place, $src) persisted for future re-patches."
         } catch {
             Write-Warn "Could not persist the custom font choice: $($_.Exception.Message)"
         }
     }
-    return @{ Name = $name; Scope = $scope }
+    return @{ Name = $name; Scope = $scope; Placement = $place }
 }
 
 # Interactive menu flow for the same setting (no flag or env var needed): shows the
@@ -2671,7 +2809,7 @@ function Set-CustomFontMenu {
     $cfg = Get-CustomFontConfig
     if ($cfg.Name) {
         $curScope = if ($cfg.Scope) { $cfg.Scope } else { 'arabic' }
-        Write-Host "Current: $($cfg.Name)  (applies to: $($script:CustomFontScopeDesc[$curScope]))" -ForegroundColor Green
+        Write-Host "Current: $($cfg.Name)  (applies to: $($script:CustomFontScopeDesc[$curScope]); $($script:CustomFontPlacementDesc[$cfg.Placement]))" -ForegroundColor Green
     } else {
         Write-Host "Current: (none - system default fonts)" -ForegroundColor DarkGray
     }
@@ -2735,9 +2873,27 @@ function Set-CustomFontMenu {
         if (-not $scope) { Write-Warn "Please answer 1, 2 or 3." }
     }
 
+    Write-Host ""
+    Write-Host "How is the font switched on?"
+    Write-Host "  1. Always on (over Claude's own font setting)"
+    Write-Host "  2. From Claude's own Settings: Appearance > Interface font > System"
+    Write-Host "     (shown there as 'System $([char]0x00B7) $answer'; pick 'Match interface' under"
+    Write-Host "     Response font to use it in replies too; any other choice turns it off)"
+    $defPlace = if ($cfg.Placement -eq 'settings') { '2' } else { '1' }
+    $place = $null
+    while (-not $place) {
+        $pick = Read-Host "Placement (1/2) [Enter = $defPlace]"
+        if (-not $pick) { $pick = $defPlace }
+        $place = switch ($pick.Trim()) {
+            '1' { 'everywhere' } '2' { 'settings' }
+            default { $null }
+        }
+        if (-not $place) { Write-Warn "Please answer 1 or 2." }
+    }
+
     try {
-        Save-CustomFontConfig $answer $scope
-        Write-Success "Saved: $answer ($($script:CustomFontScopeDesc[$scope]))"
+        Save-CustomFontConfig $answer $scope $place
+        Write-Success "Saved: $answer ($($script:CustomFontScopeDesc[$scope]); $($script:CustomFontPlacementDesc[$place]))"
     } catch {
         Write-Warn "Could not save the choice: $($_.Exception.Message)"
         return
@@ -3002,8 +3158,22 @@ function Get-HebrewUiConfig {
     return 'off'
 }
 
+# 'auto' switches the interface once per activation: the page remembers the ID it has
+# already served, so turning the option off and on again switches once more, while an
+# automatic re-patch (same ID) does not. '1' is what versions without an ID stored.
+function Get-HebrewUiApplyId {
+    try {
+        $id = [System.IO.File]::ReadAllText([System.IO.Path]::ChangeExtension($script:HebrewUiFile, '.id')).Trim()
+        if ($id -match '^\d{1,20}$') { return $id }
+    } catch { }
+    return '1'
+}
+
 function Save-HebrewUiConfig([string]$state) {
     if (-not (Test-Path $global:RtlStateDir)) { New-Item -ItemType Directory -Path $global:RtlStateDir -Force | Out-Null }
+    if ($state -eq 'auto' -and (Get-HebrewUiConfig) -ne 'auto') {
+        [System.IO.File]::WriteAllText([System.IO.Path]::ChangeExtension($script:HebrewUiFile, '.id'), "$([DateTime]::UtcNow.Ticks)")
+    }
     [System.IO.File]::WriteAllText($script:HebrewUiFile, $state, [System.Text.UTF8Encoding]::new($false))
 }
 
@@ -3058,8 +3228,8 @@ function Set-HebrewUiMenu {
     Save-HebrewUiConfig $state
     Write-Success "Hebrew interface set to: $($label[$state])."
     if ($state -ne 'off' -and (Get-ForceEnLocaleConfig) -ne 'off') {
-        Write-Warn "Option C (window layout left-to-right) is on. The Hebrew interface still works,"
-        Write-Warn "but you may want C off so the window frame follows the Hebrew layout."
+        Write-Warn "Option C (window layout left-to-right) is on: the text will be in Hebrew, but the"
+        Write-Warn "sidebar stays on the left. For a fully right-to-left interface, turn C off."
     }
 }
 
@@ -3587,13 +3757,15 @@ Write-Host "Patch verified ($($patchBytes.Length) bytes). Elevating..." -Foregro
 # Install-Patch directly instead of the menu.
 $env:CLAUDE_RTL_AUTO = '1'
 
-# Elevate via UAC. Auto mode pauses on Read-Host at the end so the log is readable.
+# Elevate via UAC. Auto mode opens the patcher window (or pauses at the end in the
+# console) so the log is readable.
+# -Command rather than -File: the console can then say what it is waiting for before
+# PowerShell loads patch.ps1, which is when Windows scans the file (the slow part).
+$quotedFile = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($tmpFile)
+$launch = "Write-Host ''; Write-Host '  Opening the patcher window, please wait...' -ForegroundColor Cyan; Write-Host '  The first time can take up to half a minute, while Windows checks the file.' -ForegroundColor Gray; & '$quotedFile' -Auto -TrustedPubKey '$pubB64'"
 Start-Process -FilePath "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" `
     -Verb RunAs `
-    -ArgumentList @(
-        '-NoProfile','-ExecutionPolicy','Bypass',
-        '-File',$tmpFile,'-Auto','-TrustedPubKey',$pubB64
-    )
+    -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command `"$launch`""
 '@
 
         # PS 5.1 needs UTF-8 with BOM to parse Unicode text correctly.
@@ -3735,6 +3907,20 @@ function Get-MismatchedConsoleUser {
     } Catch { return $null }
 }
 
+function Wait-Until([scriptblock]$Condition, [double]$TimeoutSeconds) {
+    <#
+    .SYNOPSIS
+        Polls $Condition until it is true; returns $false on timeout. Short polls instead
+        of fixed sleeps: most waits here are over within a fraction of a second.
+    #>
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    while (-not (& $Condition)) {
+        if ($clock.Elapsed.TotalSeconds -ge $TimeoutSeconds) { return $false }
+        Start-Sleep -Milliseconds 100
+    }
+    return $true
+}
+
 function Stop-ClaudeServices {
     Write-Step "Halting Claude processes and services..."
 
@@ -3758,11 +3944,9 @@ function Stop-ClaudeServices {
         Stop-Service -Name $wmiSvc.Name -Force -ErrorAction SilentlyContinue
         
         # Wait for service to actually stop
-        $timeout = 10
-        for ($w = 0; $w -lt $timeout; $w++) {
+        $null = Wait-Until -TimeoutSeconds 10 -Condition {
             $state = (Get-Service -Name $wmiSvc.Name -ErrorAction SilentlyContinue).Status
-            if ($state -eq 'Stopped' -or -not $state) { break }
-            Start-Sleep -Seconds 1
+            $state -eq 'Stopped' -or -not $state
         }
         Write-Log "Service state after stop: $((Get-Service -Name $wmiSvc.Name -ErrorAction SilentlyContinue).Status)"
     } else {
@@ -3776,14 +3960,21 @@ function Stop-ClaudeServices {
         $svcProcs | Stop-Process -Force -ErrorAction SilentlyContinue
     }
 
-    Start-Sleep -Seconds 2
-    $remaining = Get-Process -Name "cowork-svc" -ErrorAction SilentlyContinue
-    if ($remaining) {
-        Write-Warn "cowork-svc still running after kill! Waiting 5 more seconds..."
-        Start-Sleep -Seconds 5
-        Stop-Process -Name "cowork-svc" -Force -ErrorAction SilentlyContinue
+    # A killed process keeps its files open until it is really gone. One that outlives
+    # this wait is still caught by the file lock checks before anything is written.
+    if ($procs) {
+        $ids = @($procs | ForEach-Object { $_.Id })
+        $null = Wait-Until -TimeoutSeconds 10 -Condition {
+            -not (Get-Process -Id $ids -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'claude' })
+        }
     }
-    
+    $svcGone = { -not (Get-Process -Name 'cowork-svc' -ErrorAction SilentlyContinue) }
+    if (-not (Wait-Until -TimeoutSeconds 2 -Condition $svcGone)) {
+        Write-Warn "cowork-svc still running after kill! Waiting 5 more seconds..."
+        Stop-Process -Name "cowork-svc" -Force -ErrorAction SilentlyContinue
+        $null = Wait-Until -TimeoutSeconds 5 -Condition $svcGone
+    }
+
     Write-Success "Processes and services halted."
 }
 
@@ -3815,13 +4006,14 @@ function Wait-FileUnlock([string]$Path, [int]$TimeoutSeconds = 20, [string]$Acce
         Waits until a file can be opened for the requested $Access, or throws after timeout.
     #>
     if (-not (Test-Path $Path)) { return }
-    for ($w = 0; $w -lt $TimeoutSeconds; $w++) {
-        if (-not (Test-FileLock $Path $Access)) {
-            Write-Log "File unlocked: $(Split-Path $Path -Leaf)"
-            return
-        }
-        if ($w -eq 0) { Write-Log "Waiting for file lock release: $(Split-Path $Path -Leaf)..." }
-        Start-Sleep -Seconds 1
+    $unlocked = -not (Test-FileLock $Path $Access)
+    if (-not $unlocked) {
+        Write-Log "Waiting for file lock release: $(Split-Path $Path -Leaf)..."
+        $unlocked = Wait-Until -TimeoutSeconds $TimeoutSeconds -Condition { -not (Test-FileLock $Path $Access) }
+    }
+    if ($unlocked) {
+        Write-Log "File unlocked: $(Split-Path $Path -Leaf)"
+        return
     }
     throw "File '$(Split-Path $Path -Leaf)' is still locked after ${TimeoutSeconds}s. A process may still be using it. Try rebooting and running again."
 }
@@ -3974,11 +4166,10 @@ function Assert-PatchWritable {
     $blocked = @()
     foreach ($t in $WriteTargets) {
         if (-not (Test-Path -LiteralPath $t)) { continue }   # absent target = nothing to write yet
-        $unlocked = $false
-        for ($w = 0; $w -lt $TimeoutSeconds; $w++) {
-            if (-not (Test-FileLock $t 'Write')) { $unlocked = $true; break }
-            if ($w -eq 0) { Write-Log "Preflight waiting on $(Split-Path $t -Leaf)..." }
-            Start-Sleep -Seconds 1
+        $unlocked = -not (Test-FileLock $t 'Write')
+        if (-not $unlocked) {
+            Write-Log "Preflight waiting on $(Split-Path $t -Leaf)..."
+            $unlocked = Wait-Until -TimeoutSeconds $TimeoutSeconds -Condition { -not (Test-FileLock $t 'Write') }
         }
         if ($unlocked) {
             Write-Success "Writable: $(Split-Path $t -Leaf)"
@@ -4143,15 +4334,15 @@ function Start-ClaudeServices {
         if ($currentState -ne 'Stopped') {
             Write-Log "Service is '$currentState' - forcing stop before restart..."
             Stop-Service -Name $svcName -Force -ErrorAction SilentlyContinue
-            $stopTimeout = 10
-            for ($w = 0; $w -lt $stopTimeout; $w++) {
-                if ((Get-Service -Name $svcName -ErrorAction SilentlyContinue).Status -eq 'Stopped') { break }
-                Start-Sleep -Seconds 1
+            $null = Wait-Until -TimeoutSeconds 10 -Condition {
+                (Get-Service -Name $svcName -ErrorAction SilentlyContinue).Status -eq 'Stopped'
             }
         }
 
         Stop-Process -Name "cowork-svc" -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 2
+        $null = Wait-Until -TimeoutSeconds 5 -Condition {
+            -not (Get-Process -Name 'cowork-svc' -ErrorAction SilentlyContinue)
+        }
 
         Write-Log "Starting service: $svcName"
         Try {
@@ -4159,17 +4350,11 @@ function Start-ClaudeServices {
             
             # Wait up to 15 seconds for Running state
             $timeout = 15
-            for ($w = 0; $w -lt $timeout; $w++) {
-                $status = (Get-Service -Name $svcName).Status
-                if ($status -eq 'Running') {
-                    $Started = $true
-                    break
-                }
-                Start-Sleep -Seconds 1
-            }
+            $Started = Wait-Until -TimeoutSeconds $timeout -Condition { (Get-Service -Name $svcName).Status -eq 'Running' }
             if ($Started) {
                 Write-Success "Service '$svcName' is running (fresh binary loaded)."
             } else {
+                $status = (Get-Service -Name $svcName).Status
                 Write-Warn "Service '$svcName' state: $status after ${timeout}s."
             }
         } Catch {
@@ -4672,7 +4857,7 @@ function Invoke-AutoPatch($newVer, $exePath) {
     # Elevated watchers keep the snappy kill-first behavior.
     $watcherIsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     if ($watcherIsAdmin) {
-        Show-Toast "Claude updated to v$newVer" "Auto-patching now. A PowerShell window will open with the patch log."
+        Show-Toast "Claude updated to v$newVer" "Applying the patch again. The patcher window will open and show the progress."
         # claude.exe is also the Claude Code CLI: end only the desktop app (MSIX folder)
         # and the CLI copies it runs (...\claude-code\...), same filter as
         # Stop-ClaudeServices. A standalone CLI in a terminal is left alone.
@@ -4690,13 +4875,12 @@ function Invoke-AutoPatch($newVer, $exePath) {
         # inherits the token without a UAC prompt.
         $env:CLAUDE_RTL_TRUSTED_PUBKEY = $pinned.PubB64
         $env:CLAUDE_RTL_AUTO = '1'
+        # -Command rather than -File: the console can then say what it is waiting for before
+        # PowerShell loads patch.ps1, which is when Windows scans the file (the slow part).
+        $quotedFile = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($tmpFile)
+        $launch = "Write-Host ''; Write-Host '  Opening the patcher window, please wait...' -ForegroundColor Cyan; Write-Host '  The first time can take up to half a minute, while Windows checks the file.' -ForegroundColor Gray; & '$quotedFile' -Auto"
         Start-Process -FilePath "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" `
-            -ArgumentList @(
-                '-NoProfile',
-                '-ExecutionPolicy', 'Bypass',
-                '-File', $tmpFile,
-                '-Auto'
-            ) | Out-Null
+            -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command `"$launch`"" | Out-Null
         Write-WLog "Spawned verified patch.ps1 (file=$tmpFile)"
     } catch {
         Write-WLog "Failed to launch patch.ps1: $($_.Exception.Message)"
@@ -5067,11 +5251,11 @@ function Install-PatchCore {
         if ($RtlState -eq 'on') { Write-Success 'RTL text fix enabled (Hebrew/Arabic text direction in chats)' }
         else { Write-Success 'RTL text fix off (-Rtl off): text direction is left to Claude' }
         if ($FontCfg.Name) {
-            Write-Success "Custom font enabled: '$($FontCfg.Name)' for $($script:CustomFontScopeDesc[$FontCfg.Scope]) (must be installed on this machine; disable with -CustomFont none)"
+            Write-Success "Custom font enabled: '$($FontCfg.Name)' for $($script:CustomFontScopeDesc[$FontCfg.Scope]), $($script:CustomFontPlacementDesc[$FontCfg.Placement]) (must be installed on this machine; disable with -CustomFont none)"
         }
         $RendererInjection = ''
         if ($RtlState -eq 'on' -or $FontCfg.Name) {
-            $RendererInjection = $RTL_INJECTION_CODE.Replace('__RTL_CUSTOM_FONT__', $FontCfg.Name).Replace('__RTL_CUSTOM_FONT_SCOPE__', $FontCfg.Scope).Replace("'__RTL_TEXT_MODE__'", "'$RtlState'")
+            $RendererInjection = $RTL_INJECTION_CODE.Replace('__RTL_CUSTOM_FONT__', $FontCfg.Name).Replace('__RTL_CUSTOM_FONT_SCOPE__', $FontCfg.Scope).Replace('__RTL_CUSTOM_FONT_PLACEMENT__', $FontCfg.Placement).Replace("'__RTL_TEXT_MODE__'", "'$RtlState'")
         }
 
         # Optional Hebrew interface: unlocks Anthropic's own Hebrew UI catalog in the
@@ -5079,7 +5263,10 @@ function Install-PatchCore {
         if ($HebrewUiState -ne 'off') {
             $hebrewDesc = if ($HebrewUiState -eq 'auto') { 'switches the interface to Hebrew' } else { 'Hebrew listed in the language menu' }
             Write-Success "Hebrew interface enabled: $hebrewDesc (disable with -HebrewUi off)"
-            $RendererInjection = ($RendererInjection + "`n" + $HEBREW_UI_CODE.Replace("'__HEBREW_UI_MODE__'", "'$HebrewUiState'")).Trim()
+            # A Hebrew interface mirrors the page by itself, whatever the app locale, so
+            # the window layout option has to be honored in the page too.
+            $keepLtr = if ($EnLocale -ne 'off') { 'on' } else { 'off' }
+            $RendererInjection = ($RendererInjection + "`n" + $HEBREW_UI_CODE.Replace("'__HEBREW_UI_MODE__'", "'$HebrewUiState'").Replace("'__HEBREW_UI_KEEP_LTR__'", "'$keepLtr'").Replace("'__HEBREW_UI_APPLY_ID__'", "'$(Get-HebrewUiApplyId)'")).Trim()
         }
         # asar-patch.cjs recognizes an already-patched renderer file by this marker,
         # which only $RTL_INJECTION_CODE carries. The marker text is split here so
@@ -5486,8 +5673,16 @@ function Install-PatchCore {
         }
 
         if (-not $Auto) {
-            $autoPatchPrompt = Read-Host "Do you want to enable Auto Re-Patch after each Claude update? (Y/n)"
-            if ($autoPatchPrompt -ne 'n' -and $autoPatchPrompt -ne 'N') {
+            if ($script:GuiSync) {
+                # In the patcher window: an installed task is refreshed, as a 'Y' below
+                # would; otherwise the window asks the same question.
+                $enableAutoPatch = [bool](Get-ScheduledTask -TaskName $global:RtlTaskName -ErrorAction SilentlyContinue)
+                if (-not $enableAutoPatch) { $enableAutoPatch = Request-GuiConfirm 'AutoRepatch' }
+            } else {
+                $autoPatchPrompt = Read-Host "Do you want to enable Auto Re-Patch after each Claude update? (Y/n)"
+                $enableAutoPatch = $autoPatchPrompt -ne 'n' -and $autoPatchPrompt -ne 'N'
+            }
+            if ($enableAutoPatch) {
                 try { Install-AutoUpdateTask } catch { Write-Warn "Failed to install auto-patch task: $($_.Exception.Message)" }
             }
         } else {
@@ -5672,31 +5867,2773 @@ function Restore-Patch {
 }
 
 # -----------------------------------------------------------------------------
+# PATCHER WINDOW (GUI)
+# -----------------------------------------------------------------------------
+# The default for an interactive run: a WPF window that ships inside this script
+# (XAML below, no extra file, download or compiled code). -Console keeps the text
+# menu, which is also the automatic fallback when WPF can't load (Server Core, no
+# desktop session). The window runs on its own STA thread; THIS thread keeps
+# running the same functions the text menu calls (Install-Patch, Save-*Config...),
+# so both share one code path and one saved configuration. While the window is
+# open, a Write-Host/Write-Progress function shadows the cmdlets and mirrors their
+# output to the window's log (and still to this console).
+
+# The window's English and Hebrew text. Source of truth: src/patcher-gui-strings.json,
+# packed here by tools/build-payload.ps1 with every non-ASCII char escaped (\uXXXX).
+$PATCHER_GUI_STRINGS = @'
+// --- PATCHER GUI STRINGS START ---
+{
+ "en": {
+  "appTitle": "Claude Desktop Patcher",
+  "preview": "Preview: actions are simulated",
+  "statusClaude": "Claude {0}",
+  "statusNotFound": "Claude Desktop was not found on this computer",
+  "statusPatched": "Patch applied",
+  "statusNotPatched": "Not patched",
+  "statusUnknown": "Checking...",
+  "sectionSettings": "Choose what the patch does",
+  "settingsHint": "Click a square to turn it on or off, then click \"Apply the patch\".",
+  "rtlTitle": "Hebrew and Arabic text direction",
+  "rtlDesc": "Claude already right-aligns plain Hebrew and Arabic text by itself. This also right-aligns the cases it still gets wrong, mostly paragraphs, lists and tables that start with an English word. Code and English stay left-to-right.",
+  "fontTitle": "Custom text font",
+  "fontDesc": "Shows the text in a font installed on this computer, for example Heebo for Hebrew. Works even with the text direction fix off.",
+  "fontName": "Font",
+  "fontScope": "Use it for",
+  "scopeAll": "All text",
+  "scopeHebrew": "Hebrew text only",
+  "scopeArabic": "Arabic and Persian text only",
+  "fontInvalid": "Use only English letters, digits, spaces and hyphens (up to 63).",
+  "fontNotInstalled": "This font is not installed. It will show once you install it.",
+  "fontEmpty": "Pick a font from the list or type its name.",
+  "localeTitle": "Keep the window layout left-to-right",
+  "localeDesc": "When Windows is in Hebrew or Arabic, or Claude's interface is in Hebrew, Claude moves its sidebar and title bar to the right. This keeps them on the left.",
+  "localeGb": "English (UK): 11/12/2026, 15:05",
+  "localeUs": "English (US): 12/11/26, 3:05 PM",
+  "fpTitle": "Prevent blocks in the built-in browser",
+  "fpDesc": "Claude opens sites through a built-in browser, and some sites block it because they take it for a bot (for example, sites protected by Cloudflare). This makes it look like regular Chrome, so that such sites open.",
+  "heUiTitle": "Hebrew interface (official translation)",
+  "heUiDesc": "Anthropic has already translated Claude's menus, settings and buttons into Hebrew, but Hebrew is not in the language list yet. This unlocks it now. Kept on this computer only, and you can go back to English at any time in Claude's language list.",
+  "heUiTip": "The Hebrew interface is on, so its text will be in Hebrew while the sidebar stays on the left. For a fully right-to-left interface, turn this off.",
+  "ccTitle": "Claude Code answers in Hebrew",
+  "ccDesc": "Claude Code often answers in English, even when you write to it in Hebrew. This forces it to answer in Hebrew: it is reminded throughout the session, and a final answer written in English is sent back to be rewritten. Code and commands stay in English. Applies only to the Code tab (and to Claude Code in the terminal).",
+  "autoTitle": "Re-apply automatically after Claude updates",
+  "autoDesc": "Each Claude update stops the patch from working. This detects the update and applies the patch again.",
+  "autoNeedsPatch": "You can turn it on after applying the patch for the first time.",
+  "apply": "Apply the patch",
+  "applyNote": "Claude closes and opens again",
+  "remove": "Remove the patch",
+  "shortcut": "Patch shortcut",
+  "shortcutNote": "To re-apply manually",
+  "shortcutTip": "Creates a desktop shortcut to this patch (not to Claude). After a Claude update, double-click it to apply the patch again. Not needed if automatic re-applying is on.",
+  "hintChanged": "Settings changed. Click \"Apply the patch\" to use them.",
+  "hintIdle": "Not sure? Keep the settings as they are and click \"Apply the patch\".",
+  "busy": "Working... please keep this window open.",
+  "busyAuto": "Applying the patch again automatically. Please keep this window open.",
+  "doneApply": "\u2713 Success! The patch was applied, and Claude was reopened.",
+  "doneAuto": "\u2713 Success! The patch was applied again, and you can close this window.",
+  "doneRemove": "Done. Claude is back to its original files.",
+  "doneOther": "Done.",
+  "failed": "Something went wrong. The details are in the log.",
+  "logTitle": "Log",
+  "logEmpty": "What the patcher does will show up here, step by step.",
+  "copy": "Copy",
+  "copied": "Copied",
+  "openLog": "Open log file",
+  "confirmTitle": "Claude Desktop Patcher",
+  "confirmApply": "This closes Claude Desktop and its background service, applies the patch and opens Claude again.\n\nContinue?",
+  "confirmRemove": "This closes Claude Desktop and restores its original files.\n\nContinue?",
+  "askAutoRepatch": "Each Claude update stops the patch from working.\n\nDetect updates and apply the patch again automatically? (recommended)",
+  "waitBusy": "Please wait until the current action finishes.",
+  "langEn": "English",
+  "langHe": "\u05e2\u05d1\u05e8\u05d9\u05ea",
+  "fontPlacement": "When to show it",
+  "placeEverywhere": "Always",
+  "placeSettings": "Only when I turn it on in Claude's settings",
+  "placeSettingsTip": "In Claude: Settings > Appearance > Interface font > System (shown there as \"System \u00b7 {0}\"). To use it in replies too, pick \"Match interface\" under Response font. Any other choice there turns it off.",
+  "picRtl": "React \u05d4\u05d9\u05d0 \u05e1\u05e4\u05e8\u05d9\u05d9\u05d4 \u05e0\u05e4\u05d5\u05e6\u05d4 \u05dc\u05d1\u05e0\u05d9\u05d9\u05ea \u05de\u05de\u05e9\u05e7\u05d9\u05dd.",
+  "picUiA": "\u05e6'\u05d0\u05d8 \u05d7\u05d3\u05e9",
+  "picUiB": "\u05e4\u05e8\u05d5\u05d9\u05e7\u05d8\u05d9\u05dd",
+  "picUiC": "\u05d4\u05d2\u05d3\u05e8\u05d5\u05ea",
+  "picCcAsk": "\u05ea\u05e7\u05df \u05d0\u05ea \u05d4\u05d1\u05d0\u05d2",
+  "picCcReply": "\u05d0\u05e0\u05d9 \u05d1\u05d5\u05d3\u05e7 \u05d0\u05ea \u05d4\u05e7\u05d5\u05d1\u05e5.",
+  "rtlShort": "Right-aligns Hebrew even when text, lists or tables start in English, which Claude itself doesn't do yet.",
+  "heUiShort": "Anthropic has already translated Claude into Hebrew, but still hides it. This unlocks it for you before everyone else.",
+  "ccShort": "Claude Code often answers in English even when you write in Hebrew. This forces Hebrew. Code tab and terminal only.",
+  "moreTitle": "More options",
+  "moreNone": "Built-in browser, font and window layout. Most people can skip these.",
+  "moreOn": "On now: {0}",
+  "localeLabel": "English for dates and sites",
+  "logShow": "Show the log",
+  "logHide": "Back to the settings",
+  "layoutNote": "\"Keep the window layout left-to-right\" is on: the interface text will be in Hebrew, but the sidebar stays on the left. For a fully right-to-left interface, turn it off under \"More options\"."
+ },
+ "he": {
+  "appTitle": "\u05ea\u05d9\u05e7\u05d5\u05df \u05dc\u05d0 \u05e8\u05e9\u05de\u05d9 \u05dc\u05e7\u05dc\u05d5\u05d3 \u05d3\u05e1\u05e7\u05d8\u05d5\u05e4",
+  "preview": "\u05ea\u05e6\u05d5\u05d2\u05d4 \u05de\u05e7\u05d3\u05d9\u05de\u05d4: \u05d4\u05e4\u05e2\u05d5\u05dc\u05d5\u05ea \u05de\u05d3\u05d5\u05de\u05d5\u05ea",
+  "statusClaude": "\u05e7\u05dc\u05d5\u05d3 {0}",
+  "statusNotFound": "\u05e7\u05dc\u05d5\u05d3 \u05d3\u05e1\u05e7\u05d8\u05d5\u05e4 \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0 \u05d1\u05de\u05d7\u05e9\u05d1 \u05d4\u05d6\u05d4",
+  "statusPatched": "\u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05de\u05d5\u05d7\u05dc",
+  "statusNotPatched": "\u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05dc\u05d0 \u05de\u05d5\u05d7\u05dc",
+  "statusUnknown": "\u05d1\u05d5\u05d3\u05e7...",
+  "sectionSettings": "\u05d1\u05d7\u05e8\u05d5 \u05de\u05d4 \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05e2\u05d5\u05e9\u05d4",
+  "settingsHint": "\u05dc\u05d7\u05e6\u05d5 \u05e2\u05dc \u05e8\u05d9\u05d1\u05d5\u05e2 \u05db\u05d3\u05d9 \u05dc\u05d4\u05e4\u05e2\u05d9\u05dc \u05d0\u05d5 \u05dc\u05db\u05d1\u05d5\u05ea \u05d0\u05d5\u05ea\u05d5, \u05d5\u05d0\u05d6 \u05e2\u05dc \"\u05d4\u05d7\u05dc\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df\".",
+  "rtlTitle": "\u05db\u05d9\u05d5\u05d5\u05df \u05d8\u05e7\u05e1\u05d8 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d5\u05d1\u05e2\u05e8\u05d1\u05d9\u05ea",
+  "rtlDesc": "\u05e7\u05dc\u05d5\u05d3 \u05db\u05d1\u05e8 \u05de\u05d9\u05d9\u05e9\u05e8 \u05dc\u05d9\u05de\u05d9\u05df \u05dc\u05d1\u05d3 \u05d8\u05e7\u05e1\u05d8 \u05e8\u05d2\u05d9\u05dc \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d5\u05d1\u05e2\u05e8\u05d1\u05d9\u05ea. \u05d4\u05d0\u05e4\u05e9\u05e8\u05d5\u05ea \u05d4\u05d6\u05d5 \u05de\u05d9\u05d9\u05e9\u05e8\u05ea \u05dc\u05d9\u05de\u05d9\u05df \u05d2\u05dd \u05de\u05e7\u05e8\u05d9\u05dd \u05e9\u05d4\u05d5\u05d0 \u05e2\u05d3\u05d9\u05d9\u05df \u05dc\u05d0 \u05e4\u05d5\u05ea\u05e8, \u05d1\u05e2\u05d9\u05e7\u05e8 \u05e4\u05e1\u05e7\u05d0\u05d5\u05ea, \u05e8\u05e9\u05d9\u05de\u05d5\u05ea \u05d5\u05d8\u05d1\u05dc\u05d0\u05d5\u05ea \u05e9\u05e0\u05e4\u05ea\u05d7\u05d5\u05ea \u05d1\u05de\u05d9\u05dc\u05d4 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea. \u05e7\u05d5\u05d3 \u05d5\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea \u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05de\u05e9\u05de\u05d0\u05dc \u05dc\u05d9\u05de\u05d9\u05df.",
+  "fontTitle": "\u05e4\u05d5\u05e0\u05d8 \u05de\u05d5\u05ea\u05d0\u05dd",
+  "fontDesc": "\u05de\u05e6\u05d9\u05d2 \u05d8\u05e7\u05e1\u05d8 \u05d1\u05e4\u05d5\u05e0\u05d8 \u05e9\u05d4\u05ea\u05e7\u05e0\u05ea\u05dd \u05d1\u05de\u05d7\u05e9\u05d1, \u05dc\u05de\u05e9\u05dc Heebo \u05dc\u05e2\u05d1\u05e8\u05d9\u05ea. \u05e2\u05d5\u05d1\u05d3 \u05d2\u05dd \u05db\u05e9\u05ea\u05d9\u05e7\u05d5\u05df \u05db\u05d9\u05d5\u05d5\u05df \u05d4\u05d8\u05e7\u05e1\u05d8 \u05db\u05d1\u05d5\u05d9.",
+  "fontName": "\u05e4\u05d5\u05e0\u05d8",
+  "fontScope": "\u05dc\u05d4\u05d7\u05d9\u05dc \u05e2\u05dc",
+  "scopeAll": "\u05db\u05dc \u05d4\u05d8\u05e7\u05e1\u05d8",
+  "scopeHebrew": "\u05d8\u05e7\u05e1\u05d8 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d1\u05dc\u05d1\u05d3",
+  "scopeArabic": "\u05d8\u05e7\u05e1\u05d8 \u05d1\u05e2\u05e8\u05d1\u05d9\u05ea \u05d5\u05d1\u05e4\u05e8\u05e1\u05d9\u05ea \u05d1\u05dc\u05d1\u05d3",
+  "fontInvalid": "\u05d0\u05e4\u05e9\u05e8 \u05dc\u05d4\u05e9\u05ea\u05de\u05e9 \u05e8\u05e7 \u05d1\u05d0\u05d5\u05ea\u05d9\u05d5\u05ea \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05e1\u05e4\u05e8\u05d5\u05ea, \u05e8\u05d5\u05d5\u05d7\u05d9\u05dd \u05d5\u05de\u05e7\u05e4\u05d9\u05dd (\u05e2\u05d3 63 \u05ea\u05d5\u05d5\u05d9\u05dd).",
+  "fontNotInstalled": "\u05d4\u05e4\u05d5\u05e0\u05d8 \u05d4\u05d6\u05d4 \u05dc\u05d0 \u05de\u05d5\u05ea\u05e7\u05df \u05d1\u05de\u05d7\u05e9\u05d1. \u05d4\u05d5\u05d0 \u05d9\u05d5\u05e6\u05d2 \u05d0\u05d7\u05e8\u05d9 \u05e9\u05ea\u05ea\u05e7\u05d9\u05e0\u05d5 \u05d0\u05d5\u05ea\u05d5.",
+  "fontEmpty": "\u05d1\u05d7\u05e8\u05d5 \u05e4\u05d5\u05e0\u05d8 \u05de\u05d4\u05e8\u05e9\u05d9\u05de\u05d4 \u05d0\u05d5 \u05d4\u05e7\u05dc\u05d9\u05d3\u05d5 \u05d0\u05ea \u05e9\u05de\u05d5.",
+  "localeTitle": "\u05e4\u05e8\u05d9\u05e1\u05ea \u05d7\u05dc\u05d5\u05df \u05de\u05e9\u05de\u05d0\u05dc \u05dc\u05d9\u05de\u05d9\u05df",
+  "localeDesc": "\u05db\u05e9-Windows \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d0\u05d5 \u05d1\u05e2\u05e8\u05d1\u05d9\u05ea, \u05d0\u05d5 \u05db\u05e9\u05d4\u05de\u05de\u05e9\u05e7 \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea, \u05e7\u05dc\u05d5\u05d3 \u05de\u05e2\u05d1\u05d9\u05e8 \u05d0\u05ea \u05d4\u05e1\u05e8\u05d2\u05dc \u05d4\u05e6\u05d3\u05d3\u05d9 \u05d5\u05d0\u05ea \u05e9\u05d5\u05e8\u05ea \u05d4\u05db\u05d5\u05ea\u05e8\u05ea \u05dc\u05d9\u05de\u05d9\u05df. \u05d4\u05d0\u05e4\u05e9\u05e8\u05d5\u05ea \u05d4\u05d6\u05d5 \u05de\u05e9\u05d0\u05d9\u05e8\u05d4 \u05d0\u05d5\u05ea\u05dd \u05d1\u05e6\u05d3 \u05e9\u05de\u05d0\u05dc.",
+  "localeGb": "\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea (\u05d1\u05e8\u05d9\u05d8\u05e0\u05d9\u05d4): 11/12/2026 \u05d1\u05e9\u05e2\u05d4 15:05",
+  "localeUs": "\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea (\u05d0\u05e8\u05d4\"\u05d1): 12/11/26 \u05d1\u05e9\u05e2\u05d4 3:05 PM",
+  "fpTitle": "\u05de\u05e0\u05d9\u05e2\u05ea \u05d7\u05e1\u05d9\u05de\u05d5\u05ea \u05d1\u05d3\u05e4\u05d3\u05e4\u05df \u05d4\u05de\u05d5\u05d1\u05e0\u05d4",
+  "fpDesc": "\u05e7\u05dc\u05d5\u05d3 \u05e0\u05db\u05e0\u05e1 \u05dc\u05d0\u05ea\u05e8\u05d9\u05dd \u05d3\u05e8\u05da \u05d3\u05e4\u05d3\u05e4\u05df \u05de\u05d5\u05d1\u05e0\u05d4, \u05d5\u05d9\u05e9 \u05d0\u05ea\u05e8\u05d9\u05dd \u05e9\u05d7\u05d5\u05e1\u05de\u05d9\u05dd \u05d0\u05d5\u05ea\u05d5 \u05db\u05d9 \u05d4\u05dd \u05d7\u05d5\u05e9\u05d1\u05d9\u05dd \u05e9\u05d4\u05d5\u05d0 \u05d1\u05d5\u05d8 (\u05dc\u05de\u05e9\u05dc \u05d0\u05ea\u05e8\u05d9\u05dd \u05e2\u05dd \u05d4\u05d2\u05e0\u05d4 \u05e9\u05dc Cloudflare). \u05d4\u05d0\u05e4\u05e9\u05e8\u05d5\u05ea \u05d4\u05d6\u05d5 \u05d2\u05d5\u05e8\u05de\u05ea \u05dc\u05d5 \u05dc\u05d4\u05d9\u05e8\u05d0\u05d5\u05ea \u05db\u05de\u05d5 Chrome \u05e8\u05d2\u05d9\u05dc, \u05db\u05d3\u05d9 \u05e9\u05d0\u05ea\u05e8\u05d9\u05dd \u05db\u05d0\u05dc\u05d4 \u05d9\u05d9\u05e4\u05ea\u05d7\u05d5.",
+  "heUiTitle": "\u05de\u05de\u05e9\u05e7 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea (\u05e8\u05e9\u05de\u05d9)",
+  "heUiDesc": "Anthropic \u05db\u05d1\u05e8 \u05ea\u05e8\u05d2\u05de\u05d4 \u05dc\u05e2\u05d1\u05e8\u05d9\u05ea \u05d0\u05ea \u05d4\u05ea\u05e4\u05e8\u05d9\u05d8\u05d9\u05dd, \u05d4\u05d4\u05d2\u05d3\u05e8\u05d5\u05ea \u05d5\u05d4\u05db\u05e4\u05ea\u05d5\u05e8\u05d9\u05dd \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3, \u05d0\u05d1\u05dc \u05d4\u05e2\u05d1\u05e8\u05d9\u05ea \u05e2\u05d3\u05d9\u05d9\u05df \u05dc\u05d0 \u05de\u05d5\u05e4\u05d9\u05e2\u05d4 \u05d1\u05e8\u05e9\u05d9\u05de\u05ea \u05d4\u05e9\u05e4\u05d5\u05ea. \u05d4\u05d0\u05e4\u05e9\u05e8\u05d5\u05ea \u05d4\u05d6\u05d5 \u05e4\u05d5\u05ea\u05d7\u05ea \u05d0\u05d5\u05ea\u05d4 \u05db\u05d1\u05e8 \u05e2\u05db\u05e9\u05d9\u05d5. \u05d4\u05d1\u05d7\u05d9\u05e8\u05d4 \u05e0\u05e9\u05de\u05e8\u05ea \u05d1\u05de\u05d7\u05e9\u05d1 \u05d4\u05d6\u05d4 \u05d1\u05dc\u05d1\u05d3, \u05d5\u05d0\u05e4\u05e9\u05e8 \u05dc\u05d7\u05d6\u05d5\u05e8 \u05dc\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea \u05d1\u05db\u05dc \u05e8\u05d2\u05e2 \u05d1\u05e8\u05e9\u05d9\u05de\u05ea \u05d4\u05e9\u05e4\u05d5\u05ea \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3.",
+  "heUiTip": "\u05d4\u05de\u05de\u05e9\u05e7 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05e4\u05d5\u05e2\u05dc, \u05d5\u05dc\u05db\u05df \u05d4\u05d8\u05e7\u05e1\u05d8\u05d9\u05dd \u05d9\u05d4\u05d9\u05d5 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d5\u05d4\u05e1\u05e8\u05d2\u05dc \u05d4\u05e6\u05d3\u05d3\u05d9 \u05d9\u05d9\u05e9\u05d0\u05e8 \u05d1\u05e6\u05d3 \u05e9\u05de\u05d0\u05dc. \u05db\u05d3\u05d9 \u05e9\u05d4\u05db\u05d5\u05dc \u05d9\u05d4\u05d9\u05d4 \u05de\u05d9\u05de\u05d9\u05df \u05dc\u05e9\u05de\u05d0\u05dc, \u05db\u05d1\u05d5 \u05d0\u05ea \u05d4\u05d0\u05e4\u05e9\u05e8\u05d5\u05ea \u05d4\u05d6\u05d5.",
+  "ccTitle": "\u05e7\u05dc\u05d5\u05d3 \u05e7\u05d5\u05d3 \u05e2\u05d5\u05e0\u05d4 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea",
+  "ccDesc": "\u05e7\u05dc\u05d5\u05d3 \u05e7\u05d5\u05d3 \u05e2\u05d5\u05e0\u05d4 \u05d4\u05e8\u05d1\u05d4 \u05e4\u05e2\u05de\u05d9\u05dd \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05d2\u05dd \u05db\u05e9\u05db\u05d5\u05ea\u05d1\u05d9\u05dd \u05dc\u05d5 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea. \u05d4\u05d0\u05e4\u05e9\u05e8\u05d5\u05ea \u05d4\u05d6\u05d5 \u05de\u05db\u05e8\u05d9\u05d7\u05d4 \u05d0\u05d5\u05ea\u05d5 \u05dc\u05e2\u05e0\u05d5\u05ea \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea: \u05d4\u05d5\u05d0 \u05de\u05e7\u05d1\u05dc \u05ea\u05d6\u05db\u05d5\u05e8\u05d5\u05ea \u05dc\u05d0\u05d5\u05e8\u05da \u05db\u05dc \u05d4\u05e9\u05d9\u05d7\u05d4, \u05d5\u05d0\u05dd \u05d4\u05ea\u05e9\u05d5\u05d1\u05d4 \u05d4\u05e1\u05d5\u05e4\u05d9\u05ea \u05e0\u05db\u05ea\u05d1\u05d4 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea \u05d4\u05d9\u05d0 \u05d7\u05d5\u05d6\u05e8\u05ea \u05d0\u05dc\u05d9\u05d5 \u05dc\u05db\u05ea\u05d9\u05d1\u05d4 \u05de\u05d7\u05d3\u05e9. \u05e7\u05d5\u05d3 \u05d5\u05e4\u05e7\u05d5\u05d3\u05d5\u05ea \u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea. \u05d7\u05dc \u05e8\u05e7 \u05e2\u05dc \u05dc\u05e9\u05d5\u05e0\u05d9\u05ea Code (\u05d5\u05e2\u05dc \u05e7\u05dc\u05d5\u05d3 \u05e7\u05d5\u05d3 \u05d1\u05d8\u05e8\u05de\u05d9\u05e0\u05dc).",
+  "autoTitle": "\u05d4\u05d7\u05dc\u05d4 \u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05d0\u05d7\u05e8\u05d9 \u05e2\u05d3\u05db\u05d5\u05df \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3",
+  "autoDesc": "\u05d0\u05d7\u05e8\u05d9 \u05db\u05dc \u05e2\u05d3\u05db\u05d5\u05df \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3 \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05de\u05e4\u05e1\u05d9\u05e7 \u05dc\u05e4\u05e2\u05d5\u05dc. \u05d4\u05d0\u05e4\u05e9\u05e8\u05d5\u05ea \u05d4\u05d6\u05d5 \u05de\u05d6\u05d4\u05d4 \u05d0\u05ea \u05d4\u05e2\u05d3\u05db\u05d5\u05df \u05d5\u05de\u05d7\u05d9\u05dc\u05d4 \u05d0\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05de\u05d7\u05d3\u05e9.",
+  "autoNeedsPatch": "\u05d0\u05e4\u05e9\u05e8 \u05dc\u05d4\u05e4\u05e2\u05d9\u05dc \u05d0\u05d5\u05ea\u05d4 \u05d0\u05d7\u05e8\u05d9 \u05e9\u05de\u05d7\u05d9\u05dc\u05d9\u05dd \u05d0\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05d1\u05e4\u05e2\u05dd \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4.",
+  "apply": "\u05d4\u05d7\u05dc\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df",
+  "applyNote": "\u05e7\u05dc\u05d5\u05d3 \u05d9\u05d9\u05e1\u05d2\u05e8 \u05d5\u05d9\u05d9\u05e4\u05ea\u05d7 \u05de\u05d7\u05d3\u05e9",
+  "remove": "\u05d4\u05e1\u05e8\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df",
+  "shortcut": "\u05e7\u05d9\u05e6\u05d5\u05e8 \u05d3\u05e8\u05da \u05dc\u05ea\u05d9\u05e7\u05d5\u05df \u05d1\u05e9\u05d5\u05dc\u05d7\u05df \u05d4\u05e2\u05d1\u05d5\u05d3\u05d4",
+  "shortcutNote": "\u05dc\u05de\u05d9 \u05e9\u05dc\u05d0 \u05e8\u05d5\u05e6\u05d4 \u05d4\u05d7\u05dc\u05d4 \u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea",
+  "shortcutTip": "\u05d9\u05d5\u05e6\u05e8 \u05d1\u05e9\u05d5\u05dc\u05d7\u05df \u05d4\u05e2\u05d1\u05d5\u05d3\u05d4 \u05e7\u05d9\u05e6\u05d5\u05e8 \u05d3\u05e8\u05da \u05dc\u05ea\u05d9\u05e7\u05d5\u05df \u05d4\u05d6\u05d4 (\u05dc\u05d0 \u05dc\u05e7\u05dc\u05d5\u05d3). \u05d0\u05d7\u05e8\u05d9 \u05e2\u05d3\u05db\u05d5\u05df \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3, \u05dc\u05d7\u05d9\u05e6\u05d4 \u05db\u05e4\u05d5\u05dc\u05d4 \u05e2\u05dc\u05d9\u05d5 \u05de\u05d7\u05d9\u05dc\u05d4 \u05d0\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05de\u05d7\u05d3\u05e9. \u05d0\u05dd \u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05e4\u05d5\u05e2\u05dc\u05ea, \u05d0\u05d9\u05df \u05d1\u05d5 \u05e6\u05d5\u05e8\u05da.",
+  "hintChanged": "\u05d4\u05d4\u05d2\u05d3\u05e8\u05d5\u05ea \u05d4\u05e9\u05ea\u05e0\u05d5. \u05db\u05d3\u05d9 \u05dc\u05d4\u05e4\u05e2\u05d9\u05dc \u05d0\u05d5\u05ea\u05df, \u05dc\u05d7\u05e6\u05d5 \u05e2\u05dc \"\u05d4\u05d7\u05dc\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df\".",
+  "hintIdle": "\u05dc\u05d0 \u05d1\u05d8\u05d5\u05d7\u05d9\u05dd? \u05d4\u05e9\u05d0\u05d9\u05e8\u05d5 \u05d0\u05ea \u05d4\u05d4\u05d2\u05d3\u05e8\u05d5\u05ea \u05db\u05de\u05d5 \u05e9\u05d4\u05df \u05d5\u05dc\u05d7\u05e6\u05d5 \u05e2\u05dc \"\u05d4\u05d7\u05dc\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df\".",
+  "busy": "\u05e2\u05d5\u05d1\u05d3... \u05d4\u05e9\u05d0\u05d9\u05e8\u05d5 \u05d0\u05ea \u05d4\u05d7\u05dc\u05d5\u05df \u05e4\u05ea\u05d5\u05d7.",
+  "busyAuto": "\u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05de\u05d5\u05d7\u05dc \u05de\u05d7\u05d3\u05e9 \u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea. \u05d4\u05e9\u05d0\u05d9\u05e8\u05d5 \u05d0\u05ea \u05d4\u05d7\u05dc\u05d5\u05df \u05e4\u05ea\u05d5\u05d7.",
+  "doneApply": "\u2713 \u05d4\u05d4\u05e8\u05e6\u05d4 \u05d4\u05e6\u05dc\u05d9\u05d7\u05d4! \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05d4\u05d5\u05d7\u05dc, \u05d5\u05e7\u05dc\u05d5\u05d3 \u05e0\u05e4\u05ea\u05d7 \u05de\u05d7\u05d3\u05e9.",
+  "doneAuto": "\u2713 \u05d4\u05d4\u05e8\u05e6\u05d4 \u05d4\u05e6\u05dc\u05d9\u05d7\u05d4! \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05d4\u05d5\u05d7\u05dc \u05de\u05d7\u05d3\u05e9, \u05d5\u05d0\u05e4\u05e9\u05e8 \u05dc\u05e1\u05d2\u05d5\u05e8 \u05d0\u05ea \u05d4\u05d7\u05dc\u05d5\u05df.",
+  "doneRemove": "\u05d4\u05e1\u05ea\u05d9\u05d9\u05dd. \u05e7\u05dc\u05d5\u05d3 \u05d7\u05d6\u05e8 \u05dc\u05e7\u05d1\u05e6\u05d9\u05dd \u05d4\u05de\u05e7\u05d5\u05e8\u05d9\u05d9\u05dd.",
+  "doneOther": "\u05d4\u05e1\u05ea\u05d9\u05d9\u05dd.",
+  "failed": "\u05de\u05e9\u05d4\u05d5 \u05d4\u05e9\u05ea\u05d1\u05e9. \u05d4\u05e4\u05e8\u05d8\u05d9\u05dd \u05d1\u05d9\u05d5\u05de\u05df.",
+  "logTitle": "\u05d9\u05d5\u05de\u05df",
+  "logEmpty": "\u05db\u05d0\u05df \u05ea\u05e8\u05d0\u05d5, \u05e9\u05dc\u05d1 \u05d0\u05d7\u05e8 \u05e9\u05dc\u05d1, \u05de\u05d4 \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05e2\u05d5\u05e9\u05d4.",
+  "copy": "\u05d4\u05e2\u05ea\u05e7\u05d4",
+  "copied": "\u05d4\u05d5\u05e2\u05ea\u05e7",
+  "openLog": "\u05e4\u05ea\u05d9\u05d7\u05ea \u05e7\u05d5\u05d1\u05e5 \u05d4\u05d9\u05d5\u05de\u05df",
+  "confirmTitle": "\u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05dc\u05e7\u05dc\u05d5\u05d3 \u05d3\u05e1\u05e7\u05d8\u05d5\u05e4",
+  "confirmApply": "\u05d4\u05e4\u05e2\u05d5\u05dc\u05d4 \u05ea\u05e1\u05d2\u05d5\u05e8 \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05d3\u05e1\u05e7\u05d8\u05d5\u05e4 \u05d5\u05d0\u05ea \u05e9\u05d9\u05e8\u05d5\u05ea \u05d4\u05e8\u05e7\u05e2 \u05e9\u05dc\u05d5, \u05ea\u05d7\u05d9\u05dc \u05d0\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05d5\u05ea\u05e4\u05ea\u05d7 \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05de\u05d7\u05d3\u05e9.\n\n\u05dc\u05d4\u05de\u05e9\u05d9\u05da?",
+  "confirmRemove": "\u05d4\u05e4\u05e2\u05d5\u05dc\u05d4 \u05ea\u05e1\u05d2\u05d5\u05e8 \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05d3\u05e1\u05e7\u05d8\u05d5\u05e4 \u05d5\u05ea\u05e9\u05d7\u05d6\u05e8 \u05d0\u05ea \u05d4\u05e7\u05d1\u05e6\u05d9\u05dd \u05d4\u05de\u05e7\u05d5\u05e8\u05d9\u05d9\u05dd \u05e9\u05dc\u05d5.\n\n\u05dc\u05d4\u05de\u05e9\u05d9\u05da?",
+  "askAutoRepatch": "\u05d0\u05d7\u05e8\u05d9 \u05db\u05dc \u05e2\u05d3\u05db\u05d5\u05df \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3 \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05de\u05e4\u05e1\u05d9\u05e7 \u05dc\u05e4\u05e2\u05d5\u05dc.\n\n\u05dc\u05d6\u05d4\u05d5\u05ea \u05e2\u05d3\u05db\u05d5\u05e0\u05d9\u05dd \u05d5\u05dc\u05d4\u05d7\u05d9\u05dc \u05d0\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05de\u05d7\u05d3\u05e9 \u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea? (\u05de\u05d5\u05de\u05dc\u05e5)",
+  "waitBusy": "\u05d7\u05db\u05d5 \u05e9\u05d4\u05e4\u05e2\u05d5\u05dc\u05d4 \u05d4\u05e0\u05d5\u05db\u05d7\u05d9\u05ea \u05ea\u05e1\u05ea\u05d9\u05d9\u05dd.",
+  "langEn": "English",
+  "langHe": "\u05e2\u05d1\u05e8\u05d9\u05ea",
+  "fontPlacement": "\u05de\u05ea\u05d9 \u05dc\u05d4\u05e6\u05d9\u05d2 \u05d0\u05d5\u05ea\u05d5",
+  "placeEverywhere": "\u05ea\u05de\u05d9\u05d3",
+  "placeSettings": "\u05e8\u05e7 \u05db\u05e9\u05d0\u05e4\u05e2\u05d9\u05dc \u05d0\u05d5\u05ea\u05d5 \u05d1\u05d4\u05d2\u05d3\u05e8\u05d5\u05ea \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3",
+  "placeSettingsTip": "\u05d0\u05d9\u05e4\u05d4 \u05de\u05e4\u05e2\u05d9\u05dc\u05d9\u05dd \u05d1\u05e7\u05dc\u05d5\u05d3:\n\u05db\u05e9\u05d4\u05de\u05de\u05e9\u05e7 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea: Settings > Appearance > Interface font > System \u00b7 {0}\n\u05db\u05e9\u05d4\u05de\u05de\u05e9\u05e7 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea: \u05d4\u05d2\u05d3\u05e8\u05d5\u05ea > \u05de\u05e8\u05d0\u05d4 > \u05d2\u05d5\u05e4\u05df \u05d4\u05de\u05de\u05e9\u05e7 > \u05dc\u05e4\u05d9 \u05d4\u05de\u05e2\u05e8\u05db\u05ea \u00b7 {0}\n\u05db\u05d3\u05d9 \u05e9\u05d4\u05e4\u05d5\u05e0\u05d8 \u05d9\u05d5\u05e4\u05d9\u05e2 \u05d2\u05dd \u05d1\u05ea\u05e9\u05d5\u05d1\u05d5\u05ea, \u05d1\u05d7\u05e8\u05d5 Match interface (\"\u05d4\u05ea\u05d0\u05de\u05d4 \u05dc\u05de\u05de\u05e9\u05e7\") \u05ea\u05d7\u05ea Response font (\"\u05d2\u05d5\u05e4\u05df \u05d4\u05ea\u05e9\u05d5\u05d1\u05d5\u05ea\").\n\u05db\u05dc \u05d1\u05d7\u05d9\u05e8\u05d4 \u05d0\u05d7\u05e8\u05ea \u05d1\u05d2\u05d5\u05e4\u05df \u05d4\u05de\u05de\u05e9\u05e7 \u05de\u05db\u05d1\u05d4 \u05d0\u05ea \u05d4\u05e4\u05d5\u05e0\u05d8.",
+  "picRtl": "React \u05d4\u05d9\u05d0 \u05e1\u05e4\u05e8\u05d9\u05d9\u05d4 \u05e0\u05e4\u05d5\u05e6\u05d4 \u05dc\u05d1\u05e0\u05d9\u05d9\u05ea \u05de\u05de\u05e9\u05e7\u05d9\u05dd.",
+  "picUiA": "\u05e6'\u05d0\u05d8 \u05d7\u05d3\u05e9",
+  "picUiB": "\u05e4\u05e8\u05d5\u05d9\u05e7\u05d8\u05d9\u05dd",
+  "picUiC": "\u05d4\u05d2\u05d3\u05e8\u05d5\u05ea",
+  "picCcAsk": "\u05ea\u05e7\u05df \u05d0\u05ea \u05d4\u05d1\u05d0\u05d2",
+  "picCcReply": "\u05d0\u05e0\u05d9 \u05d1\u05d5\u05d3\u05e7 \u05d0\u05ea \u05d4\u05e7\u05d5\u05d1\u05e5.",
+  "rtlShort": "\u05de\u05d9\u05d9\u05e9\u05e8 \u05dc\u05d9\u05de\u05d9\u05df \u05d8\u05e7\u05e1\u05d8 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d2\u05dd \u05db\u05e9\u05e4\u05e1\u05e7\u05d4, \u05e8\u05e9\u05d9\u05de\u05d4 \u05d0\u05d5 \u05d8\u05d1\u05dc\u05d4 \u05e0\u05e4\u05ea\u05d7\u05d5\u05ea \u05d1\u05de\u05d9\u05dc\u05d4 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea. \u05e7\u05dc\u05d5\u05d3 \u05e2\u05e6\u05de\u05d5 \u05e2\u05d3\u05d9\u05d9\u05df \u05dc\u05d0 \u05e4\u05d5\u05ea\u05e8 \u05d0\u05ea \u05d6\u05d4.",
+  "heUiShort": "Anthropic \u05db\u05d1\u05e8 \u05ea\u05e8\u05d2\u05de\u05d4 \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05dc\u05e2\u05d1\u05e8\u05d9\u05ea, \u05d0\u05d1\u05dc \u05d4\u05ea\u05e8\u05d2\u05d5\u05dd \u05e2\u05d3\u05d9\u05d9\u05df \u05de\u05d5\u05e1\u05ea\u05e8. \u05d4\u05d0\u05e4\u05e9\u05e8\u05d5\u05ea \u05d4\u05d6\u05d5 \u05e4\u05d5\u05ea\u05d7\u05ea \u05d0\u05d5\u05ea\u05d5 \u05dc\u05db\u05dd \u05dc\u05e4\u05e0\u05d9 \u05db\u05d5\u05dc\u05dd.",
+  "ccShort": "\u05e7\u05dc\u05d5\u05d3 \u05e7\u05d5\u05d3 \u05e2\u05d5\u05e0\u05d4 \u05d4\u05e8\u05d1\u05d4 \u05e4\u05e2\u05de\u05d9\u05dd \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05d2\u05dd \u05db\u05e9\u05db\u05d5\u05ea\u05d1\u05d9\u05dd \u05dc\u05d5 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea. \u05d4\u05d0\u05e4\u05e9\u05e8\u05d5\u05ea \u05d4\u05d6\u05d5 \u05de\u05db\u05e8\u05d9\u05d7\u05d4 \u05d0\u05d5\u05ea\u05d5 \u05dc\u05e2\u05e0\u05d5\u05ea \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea. \u05d7\u05dc \u05e8\u05e7 \u05e2\u05dc \u05dc\u05e9\u05d5\u05e0\u05d9\u05ea Code \u05d5\u05d4\u05d8\u05e8\u05de\u05d9\u05e0\u05dc.",
+  "moreTitle": "\u05d0\u05e4\u05e9\u05e8\u05d5\u05d9\u05d5\u05ea \u05e0\u05d5\u05e1\u05e4\u05d5\u05ea",
+  "moreNone": "\u05d4\u05d3\u05e4\u05d3\u05e4\u05df \u05d4\u05de\u05d5\u05d1\u05e0\u05d4, \u05d4\u05e4\u05d5\u05e0\u05d8 \u05d5\u05e4\u05e8\u05d9\u05e1\u05ea \u05d4\u05d7\u05dc\u05d5\u05df. \u05dc\u05e8\u05d5\u05d1 \u05d0\u05d9\u05df \u05e6\u05d5\u05e8\u05da \u05dc\u05d2\u05e2\u05ea \u05d1\u05d4\u05df.",
+  "moreOn": "\u05e4\u05d5\u05e2\u05dc \u05e2\u05db\u05e9\u05d9\u05d5: {0}",
+  "localeLabel": "\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea \u05dc\u05ea\u05d0\u05e8\u05d9\u05db\u05d9\u05dd \u05d5\u05dc\u05d0\u05ea\u05e8\u05d9\u05dd",
+  "logShow": "\u05d4\u05e6\u05d2\u05ea \u05d4\u05d9\u05d5\u05de\u05df",
+  "logHide": "\u05d7\u05d6\u05e8\u05d4 \u05dc\u05d4\u05d2\u05d3\u05e8\u05d5\u05ea",
+  "layoutNote": "\"\u05e4\u05e8\u05d9\u05e1\u05ea \u05d7\u05dc\u05d5\u05df \u05de\u05e9\u05de\u05d0\u05dc \u05dc\u05d9\u05de\u05d9\u05df\" \u05e4\u05d5\u05e2\u05dc\u05ea: \u05d4\u05d8\u05e7\u05e1\u05d8\u05d9\u05dd \u05d1\u05de\u05de\u05e9\u05e7 \u05d9\u05d4\u05d9\u05d5 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea, \u05d0\u05d1\u05dc \u05d4\u05e1\u05e8\u05d2\u05dc \u05d4\u05e6\u05d3\u05d3\u05d9 \u05d9\u05d9\u05e9\u05d0\u05e8 \u05d1\u05e6\u05d3 \u05e9\u05de\u05d0\u05dc. \u05db\u05d3\u05d9 \u05e9\u05db\u05dc \u05d4\u05de\u05de\u05e9\u05e7 \u05d9\u05d4\u05d9\u05d4 \u05de\u05d9\u05de\u05d9\u05df \u05dc\u05e9\u05de\u05d0\u05dc, \u05db\u05d1\u05d5 \u05d0\u05d5\u05ea\u05d4 \u05ea\u05d7\u05ea \"\u05d0\u05e4\u05e9\u05e8\u05d5\u05d9\u05d5\u05ea \u05e0\u05d5\u05e1\u05e4\u05d5\u05ea\"."
+ }
+}
+// --- PATCHER GUI STRINGS END ---
+'@
+
+# Hebrew for the log lines, as [English template, Hebrew] pairs; {0}, {1}... stand
+# for the variable parts. Source of truth: src/patcher-gui-log-he.json. Translated
+# only on display: patch.log and this console stay in English.
+$PATCHER_GUI_LOG_HE = @'
+// --- PATCHER GUI LOG HE START ---
+[
+["all text","\u05db\u05dc \u05d4\u05d8\u05e7\u05e1\u05d8"],
+["Arabic/Persian text only","\u05d8\u05e7\u05e1\u05d8 \u05d1\u05e2\u05e8\u05d1\u05d9\u05ea \u05d5\u05d1\u05e4\u05e8\u05e1\u05d9\u05ea \u05d1\u05dc\u05d1\u05d3"],
+["Hebrew text only","\u05d8\u05e7\u05e1\u05d8 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d1\u05dc\u05d1\u05d3"],
+["always on","\u05e4\u05d5\u05e2\u05dc \u05ea\u05de\u05d9\u05d3"],
+["on via Claude Settings > Interface font > System","\u05de\u05d5\u05e4\u05e2\u05dc \u05de\u05d4\u05d4\u05d2\u05d3\u05e8\u05d5\u05ea \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3"],
+["your Desktop","\u05e9\u05d5\u05dc\u05d7\u05df \u05d4\u05e2\u05d1\u05d5\u05d3\u05d4 \u05e9\u05dc\u05db\u05dd"],
+["the shared Public Desktop (visible to all accounts)","\u05e9\u05d5\u05dc\u05d7\u05df \u05d4\u05e2\u05d1\u05d5\u05d3\u05d4 \u05d4\u05e6\u05d9\u05d1\u05d5\u05e8\u05d9 (\u05d2\u05dc\u05d5\u05d9 \u05dc\u05db\u05dc \u05d4\u05d7\u05e9\u05d1\u05d5\u05e0\u05d5\u05ea)"],
+["Running","\u05e4\u05d5\u05e2\u05dc"],
+["Stopped","\u05e0\u05e2\u05e6\u05e8"],
+["yes","\u05db\u05df"],
+["no","\u05dc\u05d0"],
+["Persisted custom-font config is invalid; ignoring it.","\u05d4\u05d2\u05d3\u05e8\u05ea \u05d4\u05e4\u05d5\u05e0\u05d8 \u05d4\u05e9\u05de\u05d5\u05e8\u05d4 \u05dc\u05d0 \u05ea\u05e7\u05d9\u05e0\u05d4, \u05d5\u05dc\u05db\u05df \u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05de\u05e0\u05d4."],
+["Ignoring font scope '{0}': must be 'all', 'arabic' or 'hebrew'.","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d4\u05d9\u05e7\u05e3 \u05d4\u05e4\u05d5\u05e0\u05d8 {0}. \u05d4\u05e2\u05e8\u05db\u05d9\u05dd \u05d4\u05d0\u05e4\u05e9\u05e8\u05d9\u05d9\u05dd: all, arabic \u05d0\u05d5 hebrew."],
+["Ignoring font placement '{0}': must be 'everywhere' or 'settings'.","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d0\u05d5\u05e4\u05df \u05d4\u05d4\u05e4\u05e2\u05dc\u05d4 {0}. \u05d4\u05e2\u05e8\u05db\u05d9\u05dd \u05d4\u05d0\u05e4\u05e9\u05e8\u05d9\u05d9\u05dd: everywhere \u05d0\u05d5 settings."],
+["Custom font disabled ('none'); persisted config cleared.","\u05d4\u05e4\u05d5\u05e0\u05d8 \u05d4\u05de\u05d5\u05ea\u05d0\u05dd \u05db\u05d5\u05d1\u05d4, \u05d5\u05d4\u05d4\u05d2\u05d3\u05e8\u05d4 \u05d4\u05e9\u05de\u05d5\u05e8\u05d4 \u05e0\u05de\u05d7\u05e7\u05d4."],
+["Ignoring custom font '{0}' ({1}): only letters, digits, spaces and hyphens are allowed (max 63 chars).","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d4\u05e4\u05d5\u05e0\u05d8 {0} ({1}). \u05de\u05d5\u05ea\u05e8 \u05dc\u05d4\u05e9\u05ea\u05de\u05e9 \u05e8\u05e7 \u05d1\u05d0\u05d5\u05ea\u05d9\u05d5\u05ea \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05e1\u05e4\u05e8\u05d5\u05ea, \u05e8\u05d5\u05d5\u05d7\u05d9\u05dd \u05d5\u05de\u05e7\u05e4\u05d9\u05dd, \u05e2\u05d3 63 \u05ea\u05d5\u05d5\u05d9\u05dd."],
+["Ignoring custom font '{0}': only letters, digits, spaces and hyphens are allowed (max 63 chars).","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d4\u05e4\u05d5\u05e0\u05d8 {0}. \u05de\u05d5\u05ea\u05e8 \u05dc\u05d4\u05e9\u05ea\u05de\u05e9 \u05e8\u05e7 \u05d1\u05d0\u05d5\u05ea\u05d9\u05d5\u05ea \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05e1\u05e4\u05e8\u05d5\u05ea, \u05e8\u05d5\u05d5\u05d7\u05d9\u05dd \u05d5\u05de\u05e7\u05e4\u05d9\u05dd, \u05e2\u05d3 63 \u05ea\u05d5\u05d5\u05d9\u05dd."],
+["Custom font '{0}' (scope: {1}, placement: {2}, {3}) persisted for future re-patches.","\u05d4\u05e4\u05d5\u05e0\u05d8 {0} \u05e0\u05e9\u05de\u05e8 \u05d2\u05dd \u05dc\u05d4\u05d7\u05dc\u05d5\u05ea \u05d4\u05d1\u05d0\u05d5\u05ea (\u05d4\u05d9\u05e7\u05e3: {1}, \u05d4\u05e4\u05e2\u05dc\u05d4: {2}, \u05de\u05e7\u05d5\u05e8: {3})."],
+["Could not persist the custom font choice: {0}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05e9\u05de\u05d5\u05e8 \u05d0\u05ea \u05d1\u05d7\u05d9\u05e8\u05ea \u05d4\u05e4\u05d5\u05e0\u05d8: {0}"],
+["Browser fingerprint fix enabled and persisted for future re-patches.","\u05de\u05e0\u05d9\u05e2\u05ea \u05d4\u05d7\u05e1\u05d9\u05de\u05d5\u05ea \u05d1\u05d3\u05e4\u05d3\u05e4\u05df \u05d4\u05de\u05d5\u05d1\u05e0\u05d4 \u05d4\u05d5\u05e4\u05e2\u05dc\u05d4 \u05d5\u05e0\u05e9\u05de\u05e8\u05d4 \u05d2\u05dd \u05dc\u05d4\u05d7\u05dc\u05d5\u05ea \u05d4\u05d1\u05d0\u05d5\u05ea."],
+["Browser fingerprint fix disabled; persisted config cleared.","\u05de\u05e0\u05d9\u05e2\u05ea \u05d4\u05d7\u05e1\u05d9\u05de\u05d5\u05ea \u05d1\u05d3\u05e4\u05d3\u05e4\u05df \u05d4\u05de\u05d5\u05d1\u05e0\u05d4 \u05db\u05d5\u05d1\u05ea\u05d4, \u05d5\u05d4\u05d4\u05d2\u05d3\u05e8\u05d4 \u05d4\u05e9\u05de\u05d5\u05e8\u05d4 \u05e0\u05de\u05d7\u05e7\u05d4."],
+["Ignoring -FixBrowserFingerprint '{0}': must be 'on' or 'off'.","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d4\u05e2\u05e8\u05da {0} \u05e9\u05dc FixBrowserFingerprint. \u05d4\u05e2\u05e8\u05db\u05d9\u05dd \u05d4\u05d0\u05e4\u05e9\u05e8\u05d9\u05d9\u05dd: on \u05d0\u05d5 off."],
+["Browser fingerprint preload skipped: state dir not secured.","\u05e7\u05d5\u05d1\u05e5 \u05d4\u05e2\u05d6\u05e8 \u05e9\u05dc \u05de\u05e0\u05d9\u05e2\u05ea \u05d4\u05d7\u05e1\u05d9\u05de\u05d5\u05ea \u05dc\u05d0 \u05e0\u05db\u05ea\u05d1: \u05ea\u05d9\u05e7\u05d9\u05d9\u05ea \u05d4\u05de\u05e6\u05d1 \u05dc\u05d0 \u05de\u05d0\u05d5\u05d1\u05d8\u05d7\u05ea."],
+["Browser fingerprint preload skipped: could not replace the existing file.","\u05e7\u05d5\u05d1\u05e5 \u05d4\u05e2\u05d6\u05e8 \u05e9\u05dc \u05de\u05e0\u05d9\u05e2\u05ea \u05d4\u05d7\u05e1\u05d9\u05de\u05d5\u05ea \u05dc\u05d0 \u05e0\u05db\u05ea\u05d1: \u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d4\u05d7\u05dc\u05d9\u05e3 \u05d0\u05ea \u05d4\u05e7\u05d5\u05d1\u05e5 \u05d4\u05e7\u05d9\u05d9\u05dd."],
+["Browser fingerprint preload written to {0}","\u05e7\u05d5\u05d1\u05e5 \u05d4\u05e2\u05d6\u05e8 \u05e9\u05dc \u05de\u05e0\u05d9\u05e2\u05ea \u05d4\u05d7\u05e1\u05d9\u05de\u05d5\u05ea \u05e0\u05db\u05ea\u05d1 \u05d0\u05dc {0}"],
+["Browser fingerprint preload skipped: {0}","\u05e7\u05d5\u05d1\u05e5 \u05d4\u05e2\u05d6\u05e8 \u05e9\u05dc \u05de\u05e0\u05d9\u05e2\u05ea \u05d4\u05d7\u05e1\u05d9\u05de\u05d5\u05ea \u05dc\u05d0 \u05e0\u05db\u05ea\u05d1: {0}"],
+["Browser fingerprint preload removed.","\u05e7\u05d5\u05d1\u05e5 \u05d4\u05e2\u05d6\u05e8 \u05e9\u05dc \u05de\u05e0\u05d9\u05e2\u05ea \u05d4\u05d7\u05e1\u05d9\u05de\u05d5\u05ea \u05d4\u05d5\u05e1\u05e8."],
+["Could not remove {0}: {1}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d4\u05e1\u05d9\u05e8 \u05d0\u05ea {0}: {1}"],
+["RTL text fix set to '{0}' and persisted for future re-patches.","\u05db\u05d9\u05d5\u05d5\u05df \u05d4\u05d8\u05e7\u05e1\u05d8 \u05d4\u05d5\u05d2\u05d3\u05e8 \u05dc-{0} \u05d5\u05e0\u05e9\u05de\u05e8 \u05d2\u05dd \u05dc\u05d4\u05d7\u05dc\u05d5\u05ea \u05d4\u05d1\u05d0\u05d5\u05ea."],
+["Ignoring -Rtl '{0}': must be 'on' or 'off'.","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d4\u05e2\u05e8\u05da {0} \u05e9\u05dc Rtl. \u05d4\u05e2\u05e8\u05db\u05d9\u05dd \u05d4\u05d0\u05e4\u05e9\u05e8\u05d9\u05d9\u05dd: on \u05d0\u05d5 off."],
+["English app locale disabled; persisted config cleared.","\u05e4\u05e8\u05d9\u05e1\u05ea \u05d4\u05d7\u05dc\u05d5\u05df \u05de\u05e9\u05de\u05d0\u05dc \u05dc\u05d9\u05de\u05d9\u05df \u05db\u05d5\u05d1\u05ea\u05d4, \u05d5\u05d4\u05d4\u05d2\u05d3\u05e8\u05d4 \u05d4\u05e9\u05de\u05d5\u05e8\u05d4 \u05e0\u05de\u05d7\u05e7\u05d4."],
+["English app locale set to {0} and persisted for future re-patches.","\u05e4\u05e8\u05d9\u05e1\u05ea \u05d4\u05d7\u05dc\u05d5\u05df \u05de\u05e9\u05de\u05d0\u05dc \u05dc\u05d9\u05de\u05d9\u05df \u05d4\u05d5\u05d2\u05d3\u05e8\u05d4 \u05dc-{0} \u05d5\u05e0\u05e9\u05de\u05e8\u05d4 \u05d2\u05dd \u05dc\u05d4\u05d7\u05dc\u05d5\u05ea \u05d4\u05d1\u05d0\u05d5\u05ea."],
+["Ignoring -ForceEnglishLocale '{0}': must be on, off, en-GB or en-US.","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d4\u05e2\u05e8\u05da {0} \u05e9\u05dc ForceEnglishLocale. \u05d4\u05e2\u05e8\u05db\u05d9\u05dd \u05d4\u05d0\u05e4\u05e9\u05e8\u05d9\u05d9\u05dd: on, off, en-GB \u05d0\u05d5 en-US."],
+["Hebrew interface set to '{0}' and persisted for future re-patches.","\u05d4\u05de\u05de\u05e9\u05e7 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d4\u05d5\u05d2\u05d3\u05e8 \u05dc-{0} \u05d5\u05e0\u05e9\u05de\u05e8 \u05d2\u05dd \u05dc\u05d4\u05d7\u05dc\u05d5\u05ea \u05d4\u05d1\u05d0\u05d5\u05ea."],
+["Ignoring -HebrewUi '{0}': must be auto, menu or off.","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d4\u05e2\u05e8\u05da {0} \u05e9\u05dc HebrewUi. \u05d4\u05e2\u05e8\u05db\u05d9\u05dd \u05d4\u05d0\u05e4\u05e9\u05e8\u05d9\u05d9\u05dd: auto, menu \u05d0\u05d5 off."],
+["Claude Code in Hebrew set to '{0}' and persisted for future re-patches.","\u05e7\u05dc\u05d5\u05d3 \u05e7\u05d5\u05d3 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d4\u05d5\u05d2\u05d3\u05e8 \u05dc-{0} \u05d5\u05e0\u05e9\u05de\u05e8 \u05d2\u05dd \u05dc\u05d4\u05d7\u05dc\u05d5\u05ea \u05d4\u05d1\u05d0\u05d5\u05ea."],
+["Ignoring -ClaudeCodeHebrew '{0}': must be 'on' or 'off'.","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d4\u05e2\u05e8\u05da {0} \u05e9\u05dc ClaudeCodeHebrew. \u05d4\u05e2\u05e8\u05db\u05d9\u05dd \u05d4\u05d0\u05e4\u05e9\u05e8\u05d9\u05d9\u05dd: on \u05d0\u05d5 off."],
+["Claude Code in Hebrew: your user folder was not found; skipped.","\u05e7\u05dc\u05d5\u05d3 \u05e7\u05d5\u05d3 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea: \u05ea\u05d9\u05e7\u05d9\u05d9\u05ea \u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0\u05d4, \u05d5\u05dc\u05db\u05df \u05d4\u05e9\u05dc\u05d1 \u05d3\u05d5\u05dc\u05d2."],
+["Claude Code in Hebrew: Node.js was not found; skipped.","\u05e7\u05dc\u05d5\u05d3 \u05e7\u05d5\u05d3 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea: Node.js \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0, \u05d5\u05dc\u05db\u05df \u05d4\u05e9\u05dc\u05d1 \u05d3\u05d5\u05dc\u05d2."],
+["Claude Code in Hebrew: state dir not secured; skipped.","\u05e7\u05dc\u05d5\u05d3 \u05e7\u05d5\u05d3 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea: \u05ea\u05d9\u05e7\u05d9\u05d9\u05ea \u05d4\u05de\u05e6\u05d1 \u05dc\u05d0 \u05de\u05d0\u05d5\u05d1\u05d8\u05d7\u05ea, \u05d5\u05dc\u05db\u05df \u05d4\u05e9\u05dc\u05d1 \u05d3\u05d5\u05dc\u05d2."],
+["Claude Code in Hebrew: {0}","\u05e7\u05dc\u05d5\u05d3 \u05e7\u05d5\u05d3 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea: {0}"],
+["Claude Code in Hebrew set up in {0} (hooks: {1}, output style: {2}, CLAUDE.md: {3}). New Claude Code sessions pick it up.","\u05e7\u05dc\u05d5\u05d3 \u05e7\u05d5\u05d3 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d4\u05d5\u05d2\u05d3\u05e8 \u05d1\u05ea\u05d9\u05e7\u05d9\u05d9\u05d4 {0} (hooks: {1}, \u05e1\u05d2\u05e0\u05d5\u05df \u05e4\u05dc\u05d8: {2}, CLAUDE.md: {3}). \u05d6\u05d4 \u05d9\u05d9\u05db\u05e0\u05e1 \u05dc\u05ea\u05d5\u05e7\u05e3 \u05d1\u05e1\u05e9\u05e0\u05d9\u05dd \u05d7\u05d3\u05e9\u05d9\u05dd \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3 \u05e7\u05d5\u05d3."],
+["Claude Code in Hebrew removed from {0}.","\u05e7\u05dc\u05d5\u05d3 \u05e7\u05d5\u05d3 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d4\u05d5\u05e1\u05e8 \u05de\u05d4\u05ea\u05d9\u05e7\u05d9\u05d9\u05d4 {0}."],
+["Hebrew hooks of your own are already set ({0}); not adding a second set.","\u05db\u05d1\u05e8 \u05de\u05d5\u05d2\u05d3\u05e8\u05d9\u05dd \u05d0\u05e6\u05dc\u05db\u05dd hooks \u05dc\u05e2\u05d1\u05e8\u05d9\u05ea ({0}), \u05d5\u05dc\u05db\u05df \u05dc\u05d0 \u05e0\u05d5\u05e1\u05e4\u05d5 \u05d7\u05d3\u05e9\u05d9\u05dd."],
+["An output style named \"hebrew\" already exists ({0}); using it.","\u05db\u05d1\u05e8 \u05e7\u05d9\u05d9\u05dd \u05e1\u05d2\u05e0\u05d5\u05df \u05e4\u05dc\u05d8 \u05d1\u05e9\u05dd hebrew ({0}), \u05d5\u05d4\u05d5\u05d0 \u05d6\u05d4 \u05e9\u05d1\u05e9\u05d9\u05de\u05d5\u05e9."],
+["CLAUDE.md already has a language section; left as is.","\u05d1\u05e7\u05d5\u05d1\u05e5 CLAUDE.md \u05db\u05d1\u05e8 \u05d9\u05e9 \u05d7\u05dc\u05e7 \u05e2\u05dc \u05e9\u05e4\u05d4, \u05d5\u05dc\u05db\u05df \u05d4\u05d5\u05d0 \u05e0\u05e9\u05d0\u05e8 \u05db\u05de\u05d5 \u05e9\u05d4\u05d5\u05d0."],
+["{0} is not valid JSON; its hook entries were left in place.","\u05d4\u05e7\u05d5\u05d1\u05e5 {0} \u05d0\u05d9\u05e0\u05d5 JSON \u05ea\u05e7\u05d9\u05df, \u05d5\u05dc\u05db\u05df \u05d4-hooks \u05e9\u05d1\u05d5 \u05e0\u05e9\u05d0\u05e8\u05d5 \u05d1\u05de\u05e7\u05d5\u05de\u05dd."],
+["State dir '{0}' is a reparse point -- removing planted junction/symlink.","\u05ea\u05d9\u05e7\u05d9\u05d9\u05ea \u05d4\u05de\u05e6\u05d1 {0} \u05d4\u05d9\u05d0 \u05e7\u05d9\u05e9\u05d5\u05e8 \u05d5\u05dc\u05d0 \u05ea\u05d9\u05e7\u05d9\u05d9\u05d4 \u05e8\u05d2\u05d9\u05dc\u05d4. \u05d4\u05e7\u05d9\u05e9\u05d5\u05e8 \u05d4\u05d7\u05e9\u05d5\u05d3 \u05de\u05d5\u05e1\u05e8."],
+["State dir '{0}' is still a reparse point after cleanup -- refusing to trust it.","\u05ea\u05d9\u05e7\u05d9\u05d9\u05ea \u05d4\u05de\u05e6\u05d1 {0} \u05e2\u05d3\u05d9\u05d9\u05df \u05e7\u05d9\u05e9\u05d5\u05e8 \u05d2\u05dd \u05d0\u05d7\u05e8\u05d9 \u05d4\u05e0\u05d9\u05e7\u05d5\u05d9, \u05d5\u05dc\u05db\u05df \u05dc\u05d0 \u05de\u05e9\u05ea\u05de\u05e9\u05d9\u05dd \u05d1\u05d4."],
+["State dir '{0}' owner is {1} (not Administrators/SYSTEM) -- refusing to trust it.","\u05d4\u05d1\u05e2\u05dc\u05d9\u05dd \u05e9\u05dc \u05ea\u05d9\u05e7\u05d9\u05d9\u05ea \u05d4\u05de\u05e6\u05d1 {0} \u05d4\u05d5\u05d0 {1} \u05d5\u05dc\u05d0 \u05de\u05e0\u05d4\u05dc \u05d4\u05de\u05e2\u05e8\u05db\u05ea, \u05d5\u05dc\u05db\u05df \u05dc\u05d0 \u05de\u05e9\u05ea\u05de\u05e9\u05d9\u05dd \u05d1\u05d4."],
+["State dir '{0}' still inherits ACEs (inheritance not disabled) -- refusing to trust it.","\u05ea\u05d9\u05e7\u05d9\u05d9\u05ea \u05d4\u05de\u05e6\u05d1 {0} \u05e2\u05d3\u05d9\u05d9\u05df \u05d9\u05d5\u05e8\u05e9\u05ea \u05d4\u05e8\u05e9\u05d0\u05d5\u05ea, \u05d5\u05dc\u05db\u05df \u05dc\u05d0 \u05de\u05e9\u05ea\u05de\u05e9\u05d9\u05dd \u05d1\u05d4."],
+["State dir '{0}' still grants Users write access -- refusing to trust it.","\u05de\u05e9\u05ea\u05de\u05e9\u05d9\u05dd \u05e8\u05d2\u05d9\u05dc\u05d9\u05dd \u05e2\u05d3\u05d9\u05d9\u05df \u05d9\u05db\u05d5\u05dc\u05d9\u05dd \u05dc\u05db\u05ea\u05d5\u05d1 \u05dc\u05ea\u05d9\u05e7\u05d9\u05d9\u05ea \u05d4\u05de\u05e6\u05d1 {0}, \u05d5\u05dc\u05db\u05df \u05dc\u05d0 \u05de\u05e9\u05ea\u05de\u05e9\u05d9\u05dd \u05d1\u05d4."],
+["Protect-RtlStateDir failed: {0}","\u05d0\u05d1\u05d8\u05d7\u05ea \u05ea\u05d9\u05e7\u05d9\u05d9\u05ea \u05d4\u05de\u05e6\u05d1 \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
+["Could not remove existing '{0}' before rewrite: {1}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d4\u05e1\u05d9\u05e8 \u05d0\u05ea {0} \u05dc\u05e4\u05e0\u05d9 \u05db\u05ea\u05d9\u05d1\u05d4 \u05de\u05d7\u05d3\u05e9: {1}"],
+["State dir could not be secured; not recording patch state (auto-update will stay disabled).","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d0\u05d1\u05d8\u05d7 \u05d0\u05ea \u05ea\u05d9\u05e7\u05d9\u05d9\u05ea \u05d4\u05de\u05e6\u05d1, \u05d5\u05dc\u05db\u05df \u05de\u05e6\u05d1 \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05dc\u05d0 \u05e0\u05e8\u05e9\u05dd (\u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05ea\u05d9\u05e9\u05d0\u05e8 \u05db\u05d1\u05d5\u05d9\u05d4)."],
+["Patch state recorded at {0} (version: {1})","\u05de\u05e6\u05d1 \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05e0\u05e8\u05e9\u05dd \u05d1\u05e7\u05d5\u05d1\u05e5 {0} (\u05d2\u05e8\u05e1\u05d4: {1})"],
+["Failed to save patch state: {0}","\u05e9\u05de\u05d9\u05e8\u05ea \u05de\u05e6\u05d1 \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
+["State dir could not be secured; auto re-patch failure not recorded.","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d0\u05d1\u05d8\u05d7 \u05d0\u05ea \u05ea\u05d9\u05e7\u05d9\u05d9\u05ea \u05d4\u05de\u05e6\u05d1, \u05d5\u05dc\u05db\u05df \u05db\u05e9\u05dc \u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05dc\u05d0 \u05e0\u05e8\u05e9\u05dd."],
+["Auto re-patch failed {0} time(s) in a row for Claude v{1}.","\u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05e0\u05db\u05e9\u05dc\u05d4 \u05d1\u05e8\u05e6\u05e3 (\u05de\u05e1\u05e4\u05e8 \u05e4\u05e2\u05de\u05d9\u05dd: {0}) \u05e2\u05d1\u05d5\u05e8 \u05e7\u05dc\u05d5\u05d3 \u05d1\u05d2\u05e8\u05e1\u05d4 {1}."],
+["Could not write the watcher pause to {0}: {1}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05e8\u05e9\u05d5\u05dd \u05d0\u05ea \u05d4\u05e9\u05d4\u05d9\u05d9\u05ea \u05d4\u05de\u05e2\u05e7\u05d1 \u05d1\u05e7\u05d5\u05d1\u05e5 {0}: {1}"],
+["Auto re-patch is paused until {0} so Claude isn't closed again and again.","\u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05de\u05d5\u05e9\u05d4\u05d9\u05ea \u05e2\u05d3 {0}, \u05db\u05d3\u05d9 \u05e9\u05e7\u05dc\u05d5\u05d3 \u05dc\u05d0 \u05d9\u05d9\u05e1\u05d2\u05e8 \u05e9\u05d5\u05d1 \u05d5\u05e9\u05d5\u05d1."],
+["The watcher will retry once on the next Claude launch; repeated failures pause it (1h, 6h, then 24h).","\u05d9\u05d4\u05d9\u05d4 \u05e0\u05d9\u05e1\u05d9\u05d5\u05df \u05e0\u05d5\u05e1\u05e3 \u05d1\u05e4\u05ea\u05d9\u05d7\u05d4 \u05d4\u05d1\u05d0\u05d4 \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3. \u05db\u05e9\u05dc\u05d9\u05dd \u05d7\u05d5\u05d6\u05e8\u05d9\u05dd \u05de\u05e9\u05d4\u05d9\u05dd \u05d0\u05ea \u05d4\u05de\u05e2\u05e7\u05d1 (\u05e9\u05e2\u05d4, 6 \u05e9\u05e2\u05d5\u05ea \u05d5\u05d0\u05d6 24 \u05e9\u05e2\u05d5\u05ea)."],
+["To retry now: run patch.ps1 and choose option 1.","\u05db\u05d3\u05d9 \u05dc\u05e0\u05e1\u05d5\u05ea \u05e2\u05db\u05e9\u05d9\u05d5: \u05dc\u05d7\u05e6\u05d5 \u05e2\u05dc \"\u05d4\u05d7\u05dc\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df\"."],
+["Could not record the auto re-patch failure: {0}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05e8\u05e9\u05d5\u05dd \u05d0\u05ea \u05db\u05e9\u05dc \u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea: {0}"],
+["Cleared the auto re-patch failure record.","\u05e8\u05d9\u05e9\u05d5\u05dd \u05d4\u05db\u05e9\u05dc\u05d9\u05dd \u05e9\u05dc \u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05e0\u05de\u05d7\u05e7."],
+["Lifted the auto re-patch pause ({0}).","\u05d4\u05e9\u05d4\u05d9\u05d9\u05ea \u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05d1\u05d5\u05d8\u05dc\u05d4 ({0})."],
+["Could not clear the auto re-patch failure record: {0}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05de\u05d7\u05d5\u05e7 \u05d0\u05ea \u05e8\u05d9\u05e9\u05d5\u05dd \u05d4\u05db\u05e9\u05dc\u05d9\u05dd \u05e9\u05dc \u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea: {0}"],
+["No CLAUDE_RTL_TRUSTED_PUBKEY env var; trusted-pubkey.b64 will not be written.","\u05de\u05e4\u05ea\u05d7 \u05d4\u05d0\u05d9\u05de\u05d5\u05ea \u05dc\u05d0 \u05d4\u05d5\u05e2\u05d1\u05e8 \u05dc\u05d4\u05e8\u05e6\u05d4 \u05d4\u05d6\u05d5, \u05d5\u05dc\u05db\u05df \u05d4\u05e7\u05d5\u05d1\u05e5 trusted-pubkey.b64 \u05dc\u05d0 \u05d9\u05d9\u05db\u05ea\u05d1."],
+["(Auto-update watcher will refuse to run without it -- this is the safe default.)","(\u05d1\u05dc\u05d9 \u05d4\u05e7\u05d5\u05d1\u05e5 \u05d4\u05d6\u05d4 \u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05dc\u05d0 \u05ea\u05e8\u05d5\u05e5. \u05d6\u05d5 \u05d1\u05e8\u05d9\u05e8\u05ea \u05d4\u05de\u05d7\u05d3\u05dc \u05d4\u05d1\u05d8\u05d5\u05d7\u05d4.)"],
+["Trusted pubkey from env var failed to parse ({0}). Refusing to pin.","\u05de\u05e4\u05ea\u05d7 \u05d4\u05d0\u05d9\u05de\u05d5\u05ea \u05e9\u05d4\u05ea\u05e7\u05d1\u05dc \u05dc\u05d0 \u05ea\u05e7\u05d9\u05df ({0}), \u05d5\u05dc\u05db\u05df \u05d4\u05d5\u05d0 \u05dc\u05d0 \u05e0\u05e9\u05de\u05e8."],
+["State dir could not be secured; refusing to pin the trusted pubkey.","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d0\u05d1\u05d8\u05d7 \u05d0\u05ea \u05ea\u05d9\u05e7\u05d9\u05d9\u05ea \u05d4\u05de\u05e6\u05d1, \u05d5\u05dc\u05db\u05df \u05de\u05e4\u05ea\u05d7 \u05d4\u05d0\u05d9\u05de\u05d5\u05ea \u05dc\u05d0 \u05e0\u05e9\u05de\u05e8."],
+["Trusted pubkey pinned at {0} (sha256={1})","\u05de\u05e4\u05ea\u05d7 \u05d4\u05d0\u05d9\u05de\u05d5\u05ea \u05e0\u05e9\u05de\u05e8 \u05d1\u05e7\u05d5\u05d1\u05e5 {0} (sha256: {1})"],
+["Removed legacy V1 pin file: trusted-pubkey.fpr","\u05e7\u05d5\u05d1\u05e5 \u05d4\u05de\u05e4\u05ea\u05d7 \u05d4\u05d9\u05e9\u05df trusted-pubkey.fpr \u05d4\u05d5\u05e1\u05e8."],
+["Save-TrustedPubkey failed: {0}","\u05e9\u05de\u05d9\u05e8\u05ea \u05de\u05e4\u05ea\u05d7 \u05d4\u05d0\u05d9\u05de\u05d5\u05ea \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
+["State dir could not be secured; refusing to write the verified-update helper.","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d0\u05d1\u05d8\u05d7 \u05d0\u05ea \u05ea\u05d9\u05e7\u05d9\u05d9\u05ea \u05d4\u05de\u05e6\u05d1, \u05d5\u05dc\u05db\u05df \u05e1\u05e7\u05e8\u05d9\u05e4\u05d8 \u05d4\u05e2\u05d3\u05db\u05d5\u05df \u05d4\u05de\u05d0\u05d5\u05de\u05ea \u05dc\u05d0 \u05e0\u05db\u05ea\u05d1."],
+["Verified-update helper written to {0}","\u05e1\u05e7\u05e8\u05d9\u05e4\u05d8 \u05d4\u05e2\u05d3\u05db\u05d5\u05df \u05d4\u05de\u05d0\u05d5\u05de\u05ea \u05e0\u05db\u05ea\u05d1 \u05d0\u05dc {0}"],
+["Save-UpdateScript failed: {0}","\u05db\u05ea\u05d9\u05d1\u05ea \u05e1\u05e7\u05e8\u05d9\u05e4\u05d8 \u05d4\u05e2\u05d3\u05db\u05d5\u05df \u05d4\u05de\u05d0\u05d5\u05de\u05ea \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
+["Multiple Claude packages found ({0}); using {1} {2}.","\u05e0\u05de\u05e6\u05d0\u05d5 \u05db\u05de\u05d4 \u05d7\u05d1\u05d9\u05dc\u05d5\u05ea \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3 ({0}). \u05d1\u05e9\u05d9\u05de\u05d5\u05e9: {1} {2}."],
+["Claude package found via -AllUsers fallback (registered to another user account).","\u05e7\u05dc\u05d5\u05d3 \u05e0\u05de\u05e6\u05d0, \u05d5\u05d4\u05d5\u05d0 \u05de\u05d5\u05ea\u05e7\u05df \u05d1\u05d7\u05e9\u05d1\u05d5\u05df \u05de\u05e9\u05ea\u05de\u05e9 \u05d0\u05d7\u05e8."],
+["-AllUsers fallback ran but found no Claude package either.","\u05e7\u05dc\u05d5\u05d3 \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0 \u05d2\u05dd \u05d1\u05d7\u05e9\u05d1\u05d5\u05e0\u05d5\u05ea \u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05d4\u05d0\u05d7\u05e8\u05d9\u05dd."],
+["Get-AppxPackage -AllUsers fallback failed: {0}","\u05d4\u05d7\u05d9\u05e4\u05d5\u05e9 \u05d0\u05d7\u05e8 \u05e7\u05dc\u05d5\u05d3 \u05d1\u05d7\u05e9\u05d1\u05d5\u05e0\u05d5\u05ea \u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05d4\u05d0\u05d7\u05e8\u05d9\u05dd \u05e0\u05db\u05e9\u05dc: {0}"],
+["A legacy (Squirrel-based) Claude installation was detected at: {0}","\u05e0\u05de\u05e6\u05d0\u05d4 \u05d4\u05ea\u05e7\u05e0\u05d4 \u05d9\u05e9\u05e0\u05d4 \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3 \u05d1\u05ea\u05d9\u05e7\u05d9\u05d9\u05d4 {0}"],
+["This version is not supported by the RTL patch.","\u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05dc\u05d0 \u05ea\u05d5\u05de\u05da \u05d1\u05d2\u05e8\u05e1\u05d4 \u05d4\u05d6\u05d5."],
+["Please uninstall it and install the latest version from: https://claude.ai/download","\u05d4\u05e1\u05d9\u05e8\u05d5 \u05d0\u05d5\u05ea\u05d4 \u05d5\u05d4\u05ea\u05e7\u05d9\u05e0\u05d5 \u05d0\u05ea \u05d4\u05d2\u05e8\u05e1\u05d4 \u05d4\u05d0\u05d7\u05e8\u05d5\u05e0\u05d4 \u05de\u05db\u05d0\u05df: https://claude.ai/download"],
+["A Claude update ({0}) is downloaded but not installed yet (installed: {1}). Waiting for Windows to finish it...","\u05e2\u05d3\u05db\u05d5\u05df \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3 ({0}) \u05d9\u05e8\u05d3 \u05d0\u05d1\u05dc \u05e2\u05d5\u05d3 \u05dc\u05d0 \u05d4\u05d5\u05ea\u05e7\u05df (\u05de\u05d5\u05ea\u05e7\u05e0\u05ea: {1}). \u05de\u05de\u05ea\u05d9\u05e0\u05d9\u05dd \u05e9-Windows \u05d9\u05e1\u05d9\u05d9\u05dd \u05dc\u05d4\u05ea\u05e7\u05d9\u05df \u05d0\u05d5\u05ea\u05d5..."],
+["Claude updated to {0}; patching that version.","\u05e7\u05dc\u05d5\u05d3 \u05d4\u05ea\u05e2\u05d3\u05db\u05df \u05dc\u05d2\u05e8\u05e1\u05d4 {0}. \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05d9\u05d5\u05d7\u05dc \u05e2\u05dc\u05d9\u05d4."],
+["Asking Windows to install the downloaded update ({0})...","\u05de\u05d1\u05e7\u05e9\u05d9\u05dd \u05de-Windows \u05dc\u05d4\u05ea\u05e7\u05d9\u05df \u05d0\u05ea \u05d4\u05e2\u05d3\u05db\u05d5\u05df \u05e9\u05d9\u05e8\u05d3 ({0})..."],
+["Installing the downloaded update failed: {0}","\u05d4\u05ea\u05e7\u05e0\u05ea \u05d4\u05e2\u05d3\u05db\u05d5\u05df \u05e9\u05d9\u05e8\u05d3 \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
+["A Claude update ({0}) is downloaded but Windows has not installed it yet, so a patch now would be lost at the next launch. Open Claude Desktop once (it finishes the update), close it, then run the patch again. Nothing was changed.","\u05e2\u05d3\u05db\u05d5\u05df \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3 ({0}) \u05d9\u05e8\u05d3 \u05d0\u05d1\u05dc Windows \u05e2\u05d5\u05d3 \u05dc\u05d0 \u05d4\u05ea\u05e7\u05d9\u05df \u05d0\u05d5\u05ea\u05d5, \u05d5\u05dc\u05db\u05df \u05ea\u05d9\u05e7\u05d5\u05df \u05e9\u05d9\u05d5\u05d7\u05dc \u05e2\u05db\u05e9\u05d9\u05d5 \u05d9\u05d0\u05d1\u05d3 \u05d1\u05e4\u05ea\u05d9\u05d7\u05d4 \u05d4\u05d1\u05d0\u05d4. \u05e4\u05ea\u05d7\u05d5 \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05d3\u05e1\u05e7\u05d8\u05d5\u05e4 \u05e4\u05e2\u05dd \u05d0\u05d7\u05ea \u05db\u05d3\u05d9 \u05dc\u05e1\u05d9\u05d9\u05dd \u05d0\u05ea \u05d4\u05e2\u05d3\u05db\u05d5\u05df, \u05e1\u05d2\u05e8\u05d5 \u05d0\u05d5\u05ea\u05d5 \u05d5\u05d4\u05d7\u05d9\u05dc\u05d5 \u05d0\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05e9\u05d5\u05d1. \u05e9\u05d5\u05dd \u05d3\u05d1\u05e8 \u05dc\u05d0 \u05d4\u05e9\u05ea\u05e0\u05d4."],
+["Halting Claude processes and services...","\u05e1\u05d5\u05d2\u05e8\u05d9\u05dd \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05d5\u05d0\u05ea \u05e9\u05d9\u05e8\u05d5\u05ea\u05d9 \u05d4\u05e8\u05e7\u05e2 \u05e9\u05dc\u05d5..."],
+["Leaving {0} standalone Claude Code CLI process(es) running.","\u05ea\u05d4\u05dc\u05d9\u05db\u05d9 \u05e7\u05dc\u05d5\u05d3 \u05e7\u05d5\u05d3 \u05e9\u05e8\u05e6\u05d9\u05dd \u05d1\u05d8\u05e8\u05de\u05d9\u05e0\u05dc \u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05e4\u05ea\u05d5\u05d7\u05d9\u05dd ({0})."],
+["Killing {0} 'claude' process(es)...","\u05e1\u05d5\u05d2\u05e8\u05d9\u05dd \u05ea\u05d4\u05dc\u05d9\u05db\u05d9\u05dd \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3 ({0})..."],
+["Stopping service: {0} (State: {1})","\u05e2\u05d5\u05e6\u05e8\u05d9\u05dd \u05d0\u05ea \u05d4\u05e9\u05d9\u05e8\u05d5\u05ea {0} (\u05de\u05e6\u05d1: {1})"],
+["Service state after stop: {0}","\u05de\u05e6\u05d1 \u05d4\u05e9\u05d9\u05e8\u05d5\u05ea \u05d0\u05d7\u05e8\u05d9 \u05d4\u05e2\u05e6\u05d9\u05e8\u05d4: {0}"],
+["No cowork-svc Windows service found.","\u05dc\u05d0 \u05e0\u05de\u05e6\u05d0 \u05e9\u05d9\u05e8\u05d5\u05ea Windows \u05d1\u05e9\u05dd cowork-svc."],
+["Killing {0} 'cowork-svc' process(es)...","\u05e1\u05d5\u05d2\u05e8\u05d9\u05dd \u05ea\u05d4\u05dc\u05d9\u05db\u05d9\u05dd \u05e9\u05dc cowork-svc ({0})..."],
+["cowork-svc still running after kill! Waiting 5 more seconds...","\u05d4\u05ea\u05d4\u05dc\u05d9\u05da cowork-svc \u05e2\u05d3\u05d9\u05d9\u05df \u05e8\u05e5. \u05de\u05de\u05ea\u05d9\u05e0\u05d9\u05dd \u05e2\u05d5\u05d3 5 \u05e9\u05e0\u05d9\u05d5\u05ea..."],
+["Processes and services halted.","\u05e7\u05dc\u05d5\u05d3 \u05d5\u05e9\u05d9\u05e8\u05d5\u05ea\u05d9 \u05d4\u05e8\u05e7\u05e2 \u05e9\u05dc\u05d5 \u05e0\u05e1\u05d2\u05e8\u05d5."],
+["File unlocked: {0}","\u05d4\u05e7\u05d5\u05d1\u05e5 {0} \u05e4\u05e0\u05d5\u05d9"],
+["Waiting for file lock release: {0}...","\u05de\u05de\u05ea\u05d9\u05e0\u05d9\u05dd \u05e9\u05d4\u05e7\u05d5\u05d1\u05e5 {0} \u05d9\u05ea\u05e4\u05e0\u05d4..."],
+["File '{0}' is still locked after {1}s. A process may still be using it. Try rebooting and running again.","\u05d4\u05e7\u05d5\u05d1\u05e5 {0} \u05e2\u05d3\u05d9\u05d9\u05df \u05ea\u05e4\u05d5\u05e1 \u05d0\u05d7\u05e8\u05d9 {1} \u05e9\u05e0\u05d9\u05d5\u05ea. \u05d9\u05d9\u05ea\u05db\u05df \u05e9\u05ea\u05d5\u05db\u05e0\u05d4 \u05d0\u05d7\u05e8\u05ea \u05de\u05e9\u05ea\u05de\u05e9\u05ea \u05d1\u05d5. \u05d4\u05e4\u05e2\u05d9\u05dc\u05d5 \u05d0\u05ea \u05d4\u05de\u05d7\u05e9\u05d1 \u05de\u05d7\u05d3\u05e9 \u05d5\u05e0\u05e1\u05d5 \u05e9\u05d5\u05d1."],
+["Restart Manager unavailable (holder names will be omitted): {0}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05dc\u05d6\u05d4\u05d5\u05ea \u05d0\u05d9\u05dc\u05d5 \u05ea\u05d5\u05db\u05e0\u05d5\u05ea \u05ea\u05d5\u05e4\u05e1\u05d5\u05ea \u05d0\u05ea \u05d4\u05e7\u05d1\u05e6\u05d9\u05dd: {0}"],
+["Preflight: verifying all patch targets are writable...","\u05d1\u05d3\u05d9\u05e7\u05d4 \u05de\u05e7\u05d3\u05d9\u05de\u05d4: \u05d4\u05d0\u05dd \u05d0\u05e4\u05e9\u05e8 \u05dc\u05db\u05ea\u05d5\u05d1 \u05dc\u05db\u05dc \u05d4\u05e7\u05d1\u05e6\u05d9\u05dd..."],
+["Preflight waiting on {0}...","\u05d4\u05d1\u05d3\u05d9\u05e7\u05d4 \u05d4\u05de\u05e7\u05d3\u05d9\u05de\u05d4 \u05de\u05de\u05ea\u05d9\u05e0\u05d4 \u05dc\u05e7\u05d5\u05d1\u05e5 {0}..."],
+["Writable: {0}","\u05d0\u05e4\u05e9\u05e8 \u05dc\u05db\u05ea\u05d5\u05d1 \u05dc\u05e7\u05d5\u05d1\u05e5 {0}"],
+["Directory may not be writable (continuing anyway): {0} -- {1}","\u05d9\u05d9\u05ea\u05db\u05df \u05e9\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05dc\u05db\u05ea\u05d5\u05d1 \u05dc\u05ea\u05d9\u05e7\u05d9\u05d9\u05d4 {0} (\u05de\u05de\u05e9\u05d9\u05db\u05d9\u05dd \u05d1\u05db\u05dc \u05d6\u05d0\u05ea): {1}"],
+["Preflight failed -- the patch was stopped BEFORE modifying anything (your install is untouched).","\u05d4\u05d1\u05d3\u05d9\u05e7\u05d4 \u05d4\u05de\u05e7\u05d3\u05d9\u05de\u05d4 \u05e0\u05db\u05e9\u05dc\u05d4. \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05e0\u05e2\u05e6\u05e8 \u05dc\u05e4\u05e0\u05d9 \u05e9\u05e9\u05d9\u05e0\u05d4 \u05de\u05e9\u05d4\u05d5, \u05d5\u05e7\u05dc\u05d5\u05d3 \u05e0\u05e9\u05d0\u05e8 \u05db\u05de\u05d5 \u05e9\u05d4\u05d9\u05d4."],
+["These file(s) are not writable right now:","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05dc\u05db\u05ea\u05d5\u05d1 \u05e2\u05db\u05e9\u05d9\u05d5 \u05dc\u05e7\u05d1\u05e6\u05d9\u05dd \u05d4\u05d0\u05dc\u05d4:"],
+["How to fix:","\u05de\u05d4 \u05e2\u05d5\u05e9\u05d9\u05dd:"],
+["* Reboot and, WITHOUT opening Claude, run the patch again (a scanner/indexer can hold a file right after boot).","* \u05d4\u05e4\u05e2\u05d9\u05dc\u05d5 \u05d0\u05ea \u05d4\u05de\u05d7\u05e9\u05d1 \u05de\u05d7\u05d3\u05e9, \u05d5\u05d1\u05dc\u05d9 \u05dc\u05e4\u05ea\u05d5\u05d7 \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05d4\u05d7\u05d9\u05dc\u05d5 \u05d0\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05e9\u05d5\u05d1."],
+["* Temporarily disable real-time antivirus, then re-run.","* \u05db\u05d1\u05d5 \u05d6\u05de\u05e0\u05d9\u05ea \u05d0\u05ea \u05d4\u05d4\u05d2\u05e0\u05d4 \u05d1\u05d6\u05de\u05df \u05d0\u05de\u05ea \u05e9\u05dc \u05d4\u05d0\u05e0\u05d8\u05d9-\u05d5\u05d9\u05e8\u05d5\u05e1 \u05d5\u05e0\u05e1\u05d5 \u05e9\u05d5\u05d1."],
+["* If it persists, reinstall Claude:  Get-AppxPackage *Claude* | Remove-AppxPackage  then reinstall from https://claude.ai/download","* \u05d0\u05dd \u05d6\u05d4 \u05e0\u05de\u05e9\u05da, \u05d4\u05e1\u05d9\u05e8\u05d5 \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05d3\u05e8\u05da \u05d4\u05d4\u05d2\u05d3\u05e8\u05d5\u05ea \u05e9\u05dc Windows \u05d5\u05d4\u05ea\u05e7\u05d9\u05e0\u05d5 \u05d0\u05d5\u05ea\u05d5 \u05de\u05d7\u05d3\u05e9 \u05de\u05db\u05d0\u05df: https://claude.ai/download"],
+["Preflight passed -- all patch targets are writable.","\u05d4\u05d1\u05d3\u05d9\u05e7\u05d4 \u05d4\u05de\u05e7\u05d3\u05d9\u05de\u05d4 \u05e2\u05d1\u05e8\u05d4. \u05d0\u05e4\u05e9\u05e8 \u05dc\u05db\u05ea\u05d5\u05d1 \u05dc\u05db\u05dc \u05d4\u05e7\u05d1\u05e6\u05d9\u05dd."],
+["Copy-FileSafe: source '{0}' does not exist.","\u05d4\u05e2\u05ea\u05e7\u05d4: \u05d4\u05e7\u05d5\u05d1\u05e5 {0} \u05dc\u05d0 \u05e7\u05d9\u05d9\u05dd."],
+["Source file '{0}' failed integrity check ({1}). Refusing to create a corrupted backup. Reinstall Claude with: Get-AppxPackage *Claude* | Remove-AppxPackage; then reinstall.","\u05d4\u05e7\u05d5\u05d1\u05e5 {0} \u05dc\u05d0 \u05e2\u05d1\u05e8 \u05d0\u05ea \u05d1\u05d3\u05d9\u05e7\u05ea \u05d4\u05ea\u05e7\u05d9\u05e0\u05d5\u05ea ({1}), \u05d5\u05dc\u05db\u05df \u05dc\u05d0 \u05e0\u05d5\u05e6\u05e8 \u05de\u05de\u05e0\u05d5 \u05d2\u05d9\u05d1\u05d5\u05d9. \u05d4\u05e1\u05d9\u05e8\u05d5 \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05d3\u05e8\u05da \u05d4\u05d4\u05d2\u05d3\u05e8\u05d5\u05ea \u05e9\u05dc Windows \u05d5\u05d4\u05ea\u05e7\u05d9\u05e0\u05d5 \u05d0\u05d5\u05ea\u05d5 \u05de\u05d7\u05d3\u05e9."],
+["Copy-Item failed for {0}: {1}. Trying byte-level fallback...","\u05d4\u05d4\u05e2\u05ea\u05e7\u05d4 \u05e9\u05dc {0} \u05e0\u05db\u05e9\u05dc\u05d4: {1}. \u05de\u05e0\u05e1\u05d9\u05dd \u05d1\u05d3\u05e8\u05da \u05d0\u05d7\u05e8\u05ea..."],
+["Byte-level copy succeeded for {0}","\u05d4\u05d4\u05e2\u05ea\u05e7\u05d4 \u05e9\u05dc {0} \u05d4\u05e6\u05dc\u05d9\u05d7\u05d4 \u05d1\u05d3\u05e8\u05da \u05d4\u05d7\u05dc\u05d5\u05e4\u05d9\u05ea"],
+["Processes holding {0}: {1}","\u05ea\u05d5\u05db\u05e0\u05d5\u05ea \u05e9\u05ea\u05d5\u05e4\u05e1\u05d5\u05ea \u05d0\u05ea {0}: {1}"],
+["Failed to back up '{0}' to '{1}': {2}","\u05d4\u05d2\u05d9\u05d1\u05d5\u05d9 \u05e9\u05dc {0} \u05d0\u05dc {1} \u05e0\u05db\u05e9\u05dc: {2}"],
+["Copy-FileSafe: failed to stat copy target: {0}","\u05d4\u05e2\u05ea\u05e7\u05d4: \u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d1\u05d3\u05d5\u05e7 \u05d0\u05ea \u05e7\u05d5\u05d1\u05e5 \u05d4\u05d9\u05e2\u05d3: {0}"],
+["Copy-FileSafe: size mismatch for '{0}' (source={1}, copy={2}). Aborting.","\u05d4\u05e2\u05ea\u05e7\u05d4: \u05d4\u05d2\u05d5\u05d3\u05dc \u05e9\u05dc {0} \u05dc\u05d0 \u05ea\u05d5\u05d0\u05dd (\u05de\u05e7\u05d5\u05e8: {1}, \u05e2\u05d5\u05ea\u05e7: {2}). \u05d4\u05e4\u05e2\u05d5\u05dc\u05d4 \u05e0\u05e2\u05e6\u05e8\u05ea."],
+["Copy-FileSafe: copy of '{0}' failed integrity check ({1}). Aborting.","\u05d4\u05e2\u05ea\u05e7\u05d4: \u05d4\u05e2\u05d5\u05ea\u05e7 \u05e9\u05dc {0} \u05dc\u05d0 \u05e2\u05d1\u05e8 \u05d0\u05ea \u05d1\u05d3\u05d9\u05e7\u05ea \u05d4\u05ea\u05e7\u05d9\u05e0\u05d5\u05ea ({1}). \u05d4\u05e4\u05e2\u05d5\u05dc\u05d4 \u05e0\u05e2\u05e6\u05e8\u05ea."],
+["Restarting Claude background service...","\u05de\u05e4\u05e2\u05d9\u05dc\u05d9\u05dd \u05de\u05d7\u05d3\u05e9 \u05d0\u05ea \u05e9\u05d9\u05e8\u05d5\u05ea \u05d4\u05e8\u05e7\u05e2 \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3..."],
+["Service is '{0}' - forcing stop before restart...","\u05de\u05e6\u05d1 \u05d4\u05e9\u05d9\u05e8\u05d5\u05ea: {0}. \u05e2\u05d5\u05e6\u05e8\u05d9\u05dd \u05d0\u05d5\u05ea\u05d5 \u05dc\u05e4\u05e0\u05d9 \u05d4\u05d4\u05e4\u05e2\u05dc\u05d4 \u05de\u05d7\u05d3\u05e9..."],
+["Starting service: {0}","\u05de\u05e4\u05e2\u05d9\u05dc\u05d9\u05dd \u05d0\u05ea \u05d4\u05e9\u05d9\u05e8\u05d5\u05ea {0}"],
+["Service '{0}' is running (fresh binary loaded).","\u05d4\u05e9\u05d9\u05e8\u05d5\u05ea {0} \u05e4\u05d5\u05e2\u05dc."],
+["Service '{0}' state: {1} after {2}s.","\u05d4\u05e9\u05d9\u05e8\u05d5\u05ea {0} \u05d1\u05de\u05e6\u05d1 {1} \u05d0\u05d7\u05e8\u05d9 {2} \u05e9\u05e0\u05d9\u05d5\u05ea."],
+["Could not start service: {0}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d4\u05e4\u05e2\u05d9\u05dc \u05d0\u05ea \u05d4\u05e9\u05d9\u05e8\u05d5\u05ea: {0}"],
+["cowork-svc service not found via WMI.","\u05d4\u05e9\u05d9\u05e8\u05d5\u05ea cowork-svc \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0."],
+["Launching Claude Desktop...","\u05e4\u05d5\u05ea\u05d7\u05d9\u05dd \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05d3\u05e1\u05e7\u05d8\u05d5\u05e4..."],
+["Claude Desktop launched.","\u05e7\u05dc\u05d5\u05d3 \u05d3\u05e1\u05e7\u05d8\u05d5\u05e4 \u05e0\u05e4\u05ea\u05d7."],
+["Claude isn't registered to this (elevated) account -- or isn't installed.","\u05e7\u05dc\u05d5\u05d3 \u05dc\u05d0 \u05de\u05d5\u05ea\u05e7\u05df \u05d1\u05d7\u05e9\u05d1\u05d5\u05df \u05d4\u05de\u05e0\u05d4\u05dc \u05e9\u05d1\u05d5 \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05e8\u05e5, \u05d0\u05d5 \u05dc\u05d0 \u05de\u05d5\u05ea\u05e7\u05df \u05d1\u05db\u05dc\u05dc."],
+["Please start Claude manually from the Start Menu.","\u05e4\u05ea\u05d7\u05d5 \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05d1\u05e2\u05e6\u05de\u05db\u05dd \u05de\u05ea\u05e4\u05e8\u05d9\u05d8 \u05d4\u05d4\u05ea\u05d7\u05dc\u05d4."],
+["Could not launch Claude Desktop: {0}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05e4\u05ea\u05d5\u05d7 \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05d3\u05e1\u05e7\u05d8\u05d5\u05e4: {0}"],
+["Requesting permissions for: {0}","\u05de\u05e7\u05d1\u05dc\u05d9\u05dd \u05d4\u05e8\u05e9\u05d0\u05d5\u05ea \u05dc\u05ea\u05d9\u05e7\u05d9\u05d9\u05d4 {0}"],
+["Could not remove old certificate {0} from {1}: {2}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d4\u05e1\u05d9\u05e8 \u05d0\u05ea \u05d4\u05d0\u05d9\u05e9\u05d5\u05e8 \u05d4\u05d9\u05e9\u05df {0} \u05de\u05ea\u05d5\u05da {1}: {2}"],
+["Removed {0} old Claude_RTL_SelfSigned certificate(s) from LocalMachine\\{1}.","\u05d4\u05d5\u05e1\u05e8\u05d5 \u05d0\u05d9\u05e9\u05d5\u05e8\u05d9\u05dd \u05d9\u05e9\u05e0\u05d9\u05dd \u05e9\u05dc \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05de\u05d4\u05de\u05d0\u05d2\u05e8 {1} (\u05db\u05de\u05d5\u05ea: {0})."],
+["Could not sweep old certificates from LocalMachine\\{0}: {1}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05e0\u05e7\u05d5\u05ea \u05d0\u05d9\u05e9\u05d5\u05e8\u05d9\u05dd \u05d9\u05e9\u05e0\u05d9\u05dd \u05de\u05d4\u05de\u05d0\u05d2\u05e8 {0}: {1}"],
+["Remove-CertPrivateKey: typed delete threw ({0}); trying CngKey fallback.","\u05de\u05d7\u05d9\u05e7\u05ea \u05de\u05e4\u05ea\u05d7 \u05d4\u05d7\u05ea\u05d9\u05de\u05d4 \u05e0\u05db\u05e9\u05dc\u05d4 ({0}). \u05de\u05e0\u05e1\u05d9\u05dd \u05d1\u05d3\u05e8\u05da \u05d0\u05d7\u05e8\u05ea."],
+["Remove-CertPrivateKey: CngKey fallback threw: {0}","\u05d2\u05dd \u05d4\u05d3\u05e8\u05da \u05d4\u05d7\u05dc\u05d5\u05e4\u05d9\u05ea \u05dc\u05de\u05d7\u05d9\u05e7\u05ea \u05de\u05e4\u05ea\u05d7 \u05d4\u05d7\u05ea\u05d9\u05de\u05d4 \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
+["Remove-CertPrivateKey: key container '{0}' still exists after delete attempt.","\u05de\u05e4\u05ea\u05d7 \u05d4\u05d7\u05ea\u05d9\u05de\u05d4 {0} \u05e2\u05d3\u05d9\u05d9\u05df \u05e7\u05d9\u05d9\u05dd \u05d0\u05d7\u05e8\u05d9 \u05e0\u05d9\u05e1\u05d9\u05d5\u05df \u05d4\u05de\u05d7\u05d9\u05e7\u05d4."],
+["Abnormal ASAR header size: {0}","\u05d2\u05d5\u05d3\u05dc \u05db\u05d5\u05ea\u05e8\u05ea \u05d4-ASAR \u05d7\u05e8\u05d9\u05d2: {0}"],
+["Invoke-FuseFlip: target not found at {0}","\u05db\u05d9\u05d1\u05d5\u05d9 \u05d1\u05d3\u05d9\u05e7\u05ea \u05d4\u05ea\u05e7\u05d9\u05e0\u05d5\u05ea: \u05d4\u05e7\u05d5\u05d1\u05e5 {0} \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0"],
+["Fuse fallback needs npx (bundled with the regular Node.js installer from https://nodejs.org), which was not found.","\u05d4\u05d3\u05e8\u05da \u05d4\u05d7\u05dc\u05d5\u05e4\u05d9\u05ea \u05d3\u05d5\u05e8\u05e9\u05ea \u05d0\u05ea npx, \u05d5\u05d4\u05d5\u05d0 \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0. \u05d4\u05d5\u05d0 \u05de\u05d2\u05d9\u05e2 \u05e2\u05dd \u05d4\u05d4\u05ea\u05e7\u05e0\u05d4 \u05d4\u05e8\u05d2\u05d9\u05dc\u05d4 \u05e9\u05dc Node.js \u05de\u05db\u05d0\u05df: https://nodejs.org"],
+["Probing Electron fuse state on {0}...","\u05d1\u05d5\u05d3\u05e7\u05d9\u05dd \u05d0\u05ea \u05de\u05e6\u05d1 \u05d1\u05d3\u05d9\u05e7\u05ea \u05d4\u05ea\u05e7\u05d9\u05e0\u05d5\u05ea \u05d1\u05e7\u05d5\u05d1\u05e5 {0}..."],
+["ASAR integrity fuse already off -- nothing to do.","\u05d1\u05d3\u05d9\u05e7\u05ea \u05d4\u05ea\u05e7\u05d9\u05e0\u05d5\u05ea \u05e9\u05dc ASAR \u05db\u05d1\u05e8 \u05db\u05d1\u05d5\u05d9\u05d4. \u05d0\u05d9\u05df \u05de\u05d4 \u05dc\u05e2\u05e9\u05d5\u05ea."],
+["Disabling ASAR integrity fuse (EnableEmbeddedAsarIntegrityValidation=off)...","\u05de\u05db\u05d1\u05d9\u05dd \u05d0\u05ea \u05d1\u05d3\u05d9\u05e7\u05ea \u05d4\u05ea\u05e7\u05d9\u05e0\u05d5\u05ea \u05e9\u05dc ASAR..."],
+["Fuse write returned non-zero exit ({0}).","\u05db\u05d9\u05d1\u05d5\u05d9 \u05d1\u05d3\u05d9\u05e7\u05ea \u05d4\u05ea\u05e7\u05d9\u05e0\u05d5\u05ea \u05d4\u05e1\u05ea\u05d9\u05d9\u05dd \u05d1\u05e9\u05d2\u05d9\u05d0\u05d4 ({0})."],
+["Fuse disabled and confirmed via re-probe.","\u05d1\u05d3\u05d9\u05e7\u05ea \u05d4\u05ea\u05e7\u05d9\u05e0\u05d5\u05ea \u05db\u05d5\u05d1\u05ea\u05d4, \u05d5\u05d4\u05db\u05d9\u05d1\u05d5\u05d9 \u05d0\u05d5\u05de\u05ea."],
+["Fuse write reported success but re-probe still shows Enabled.","\u05d4\u05db\u05d9\u05d1\u05d5\u05d9 \u05d3\u05d5\u05d5\u05d7 \u05db\u05de\u05d5\u05e6\u05dc\u05d7, \u05d0\u05d1\u05dc \u05d1\u05d3\u05d9\u05e7\u05ea \u05d4\u05ea\u05e7\u05d9\u05e0\u05d5\u05ea \u05e2\u05d3\u05d9\u05d9\u05df \u05e4\u05d5\u05e2\u05dc\u05ea."],
+["Invoke-FuseFlip threw: {0}","\u05db\u05d9\u05d1\u05d5\u05d9 \u05d1\u05d3\u05d9\u05e7\u05ea \u05d4\u05ea\u05e7\u05d9\u05e0\u05d5\u05ea \u05e0\u05db\u05e9\u05dc: {0}"],
+["Creating Quick Update Shortcut...","\u05d9\u05d5\u05e6\u05e8\u05d9\u05dd \u05e7\u05d9\u05e6\u05d5\u05e8 \u05d3\u05e8\u05da \u05dc\u05e2\u05d3\u05db\u05d5\u05df \u05de\u05d4\u05d9\u05e8..."],
+["Shortcut created successfully on {0}: {1}","\u05e7\u05d9\u05e6\u05d5\u05e8 \u05d4\u05d3\u05e8\u05da \u05e0\u05d5\u05e6\u05e8. \u05d4\u05de\u05d9\u05e7\u05d5\u05dd: {0}, {1}"],
+["It launches the local verified-update helper: {0}","\u05d4\u05d5\u05d0 \u05de\u05e4\u05e2\u05d9\u05dc \u05d0\u05ea \u05e1\u05e7\u05e8\u05d9\u05e4\u05d8 \u05d4\u05e2\u05d3\u05db\u05d5\u05df \u05d4\u05de\u05d0\u05d5\u05de\u05ea: {0}"],
+["Failed to create shortcut: {0}","\u05d9\u05e6\u05d9\u05e8\u05ea \u05e7\u05d9\u05e6\u05d5\u05e8 \u05d4\u05d3\u05e8\u05da \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
+["State dir could not be secured; refusing to write the auto-update watcher.","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d0\u05d1\u05d8\u05d7 \u05d0\u05ea \u05ea\u05d9\u05e7\u05d9\u05d9\u05ea \u05d4\u05de\u05e6\u05d1, \u05d5\u05dc\u05db\u05df \u05e1\u05e7\u05e8\u05d9\u05e4\u05d8 \u05d4\u05de\u05e2\u05e7\u05d1 \u05dc\u05d0 \u05e0\u05db\u05ea\u05d1."],
+["Watcher script is up to date.","\u05e1\u05e7\u05e8\u05d9\u05e4\u05d8 \u05d4\u05de\u05e2\u05e7\u05d1 \u05de\u05e2\u05d5\u05d3\u05db\u05df."],
+["Watcher script written to {0}","\u05e1\u05e7\u05e8\u05d9\u05e4\u05d8 \u05d4\u05de\u05e2\u05e7\u05d1 \u05e0\u05db\u05ea\u05d1 \u05d0\u05dc {0}"],
+["Save-WatcherScript failed: {0}","\u05db\u05ea\u05d9\u05d1\u05ea \u05e1\u05e7\u05e8\u05d9\u05e4\u05d8 \u05d4\u05de\u05e2\u05e7\u05d1 \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
+["Installing Auto-Update Watcher (Scheduled Task)...","\u05de\u05e4\u05e2\u05d9\u05dc\u05d9\u05dd \u05d0\u05ea \u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea (\u05de\u05e9\u05d9\u05de\u05d4 \u05de\u05ea\u05d5\u05d6\u05de\u05e0\u05ea)..."],
+["No patch state found at {0}.","\u05dc\u05d0 \u05e0\u05de\u05e6\u05d0 \u05de\u05e6\u05d1 \u05ea\u05d9\u05e7\u05d5\u05df \u05d1\u05e7\u05d5\u05d1\u05e5 {0}."],
+["Run option 1 (Install Smart RTL Patch) first so the watcher knows which version is patched.","\u05d4\u05d7\u05d9\u05dc\u05d5 \u05e7\u05d5\u05d3\u05dd \u05d0\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df, \u05db\u05d3\u05d9 \u05e9\u05d4\u05de\u05e2\u05e7\u05d1 \u05d9\u05d9\u05d3\u05e2 \u05e2\u05dc \u05d0\u05d9\u05d6\u05d5 \u05d2\u05e8\u05e1\u05d4 \u05d4\u05d5\u05d0 \u05de\u05d5\u05d7\u05dc."],
+["Watcher script was not written (state dir could not be secured); skipping task registration.","\u05e1\u05e7\u05e8\u05d9\u05e4\u05d8 \u05d4\u05de\u05e2\u05e7\u05d1 \u05dc\u05d0 \u05e0\u05db\u05ea\u05d1 \u05db\u05d9 \u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d0\u05d1\u05d8\u05d7 \u05d0\u05ea \u05ea\u05d9\u05e7\u05d9\u05d9\u05ea \u05d4\u05de\u05e6\u05d1, \u05d5\u05dc\u05db\u05df \u05d4\u05de\u05e9\u05d9\u05de\u05d4 \u05dc\u05d0 \u05e0\u05e8\u05e9\u05de\u05d4."],
+["The RTL patch itself is applied; only the automatic re-patch on updates is disabled.","\u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05e2\u05e6\u05de\u05d5 \u05de\u05d5\u05d7\u05dc. \u05e8\u05e7 \u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05d0\u05d7\u05e8\u05d9 \u05e2\u05d3\u05db\u05d5\u05df \u05db\u05d1\u05d5\u05d9\u05d4."],
+["Scheduled Task '{0}' installed and started.","\u05d4\u05de\u05e9\u05d9\u05de\u05d4 \u05d4\u05de\u05ea\u05d5\u05d6\u05de\u05e0\u05ea {0} \u05d4\u05d5\u05ea\u05e7\u05e0\u05d4 \u05d5\u05d4\u05d5\u05e4\u05e2\u05dc\u05d4."],
+["Watcher logs: {0}","\u05d9\u05d5\u05de\u05df \u05d4\u05de\u05e2\u05e7\u05d1: {0}"],
+["Registered for {0} (the account that uses Claude), not the admin account running this patch.","\u05d4\u05de\u05e9\u05d9\u05de\u05d4 \u05e0\u05e8\u05e9\u05de\u05d4 \u05dc\u05d7\u05e9\u05d1\u05d5\u05df {0} \u05e9\u05de\u05e9\u05ea\u05de\u05e9 \u05d1\u05e7\u05dc\u05d5\u05d3, \u05d5\u05dc\u05d0 \u05dc\u05d7\u05e9\u05d1\u05d5\u05df \u05d4\u05de\u05e0\u05d4\u05dc \u05e9\u05de\u05e8\u05d9\u05e5 \u05d0\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df."],
+["When Claude updates, a UAC prompt for admin approval will appear before the patch is re-applied.","\u05db\u05e9\u05e7\u05dc\u05d5\u05d3 \u05d9\u05ea\u05e2\u05d3\u05db\u05df, \u05ea\u05d5\u05e4\u05d9\u05e2 \u05d1\u05e7\u05e9\u05ea UAC \u05dc\u05d0\u05d9\u05e9\u05d5\u05e8 \u05de\u05e0\u05d4\u05dc \u05dc\u05e4\u05e0\u05d9 \u05d4\u05d7\u05dc\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05de\u05d7\u05d3\u05e9."],
+["If ProgramData isn't writable for that account, watcher logs land in its LocalAppData\\ClaudeRtlPatch instead.","\u05d0\u05dd \u05d4\u05d7\u05e9\u05d1\u05d5\u05df \u05dc\u05d0 \u05d9\u05db\u05d5\u05dc \u05dc\u05db\u05ea\u05d5\u05d1 \u05dc-ProgramData, \u05d9\u05d5\u05de\u05df \u05d4\u05de\u05e2\u05e7\u05d1 \u05d9\u05d9\u05e9\u05de\u05e8 \u05d1\u05ea\u05d9\u05e7\u05d9\u05d9\u05d4 LocalAppData\\ClaudeRtlPatch \u05e9\u05dc\u05d5."],
+["It will run automatically on every logon (and is now active for this session).","\u05d4\u05d9\u05d0 \u05ea\u05e8\u05d5\u05e5 \u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05d1\u05db\u05dc \u05db\u05e0\u05d9\u05e1\u05d4 \u05dc-Windows, \u05d5\u05db\u05d1\u05e8 \u05e4\u05d5\u05e2\u05dc\u05ea \u05e2\u05db\u05e9\u05d9\u05d5."],
+["Failed to install scheduled task: {0}","\u05d4\u05ea\u05e7\u05e0\u05ea \u05d4\u05de\u05e9\u05d9\u05de\u05d4 \u05d4\u05de\u05ea\u05d5\u05d6\u05de\u05e0\u05ea \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
+["Removing Auto-Update Watcher...","\u05de\u05db\u05d1\u05d9\u05dd \u05d0\u05ea \u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea..."],
+["Scheduled Task '{0}' is not installed.","\u05d4\u05de\u05e9\u05d9\u05de\u05d4 \u05d4\u05de\u05ea\u05d5\u05d6\u05de\u05e0\u05ea {0} \u05dc\u05d0 \u05de\u05d5\u05ea\u05e7\u05e0\u05ea, \u05d5\u05dc\u05db\u05df \u05d0\u05d9\u05df \u05de\u05d4 \u05dc\u05d4\u05e1\u05d9\u05e8."],
+["Scheduled Task '{0}' removed.","\u05d4\u05de\u05e9\u05d9\u05de\u05d4 \u05d4\u05de\u05ea\u05d5\u05d6\u05de\u05e0\u05ea {0} \u05d4\u05d5\u05e1\u05e8\u05d4."],
+["State file at {0} was kept. Use option 2 (Restore) to remove all state.","\u05e7\u05d5\u05d1\u05e5 \u05d4\u05de\u05e6\u05d1 {0} \u05e0\u05e9\u05de\u05e8."],
+["Failed to remove scheduled task: {0}","\u05d4\u05e1\u05e8\u05ea \u05d4\u05de\u05e9\u05d9\u05de\u05d4 \u05d4\u05de\u05ea\u05d5\u05d6\u05de\u05e0\u05ea \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
+["Cannot secure {0} for the ASAR helper.","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d0\u05d1\u05d8\u05d7 \u05d0\u05ea {0} \u05e2\u05d1\u05d5\u05e8 \u05db\u05dc\u05d9 \u05d4\u05e2\u05d6\u05e8."],
+["Could not remove temporary folder {0}: {1}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d4\u05e1\u05d9\u05e8 \u05d0\u05ea \u05d4\u05ea\u05d9\u05e7\u05d9\u05d9\u05d4 \u05d4\u05d6\u05de\u05e0\u05d9\u05ea {0}: {1}"],
+["AUTO RE-PATCH MODE (triggered by Claude update)","\u05d4\u05d7\u05dc\u05d4 \u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05e9\u05dc \u05d4\u05ea\u05d9\u05e7\u05d5\u05df"],
+["Auto patch failed: {0}","\u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
+["Another Claude RTL patch run is already in progress. Wait for it to finish, then try again.","\u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05db\u05d1\u05e8 \u05e8\u05e5 \u05d1\u05de\u05e7\u05d5\u05dd \u05d0\u05d7\u05e8. \u05d7\u05db\u05d5 \u05e9\u05d9\u05e1\u05ea\u05d9\u05d9\u05dd \u05d5\u05e0\u05e1\u05d5 \u05e9\u05d5\u05d1."],
+["INSTALLING CLAUDE SMART RTL PATCH","\u05d4\u05d7\u05dc\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05e2\u05dc \u05e7\u05dc\u05d5\u05d3"],
+["Claude installation not found on this system.","\u05e7\u05dc\u05d5\u05d3 \u05d3\u05e1\u05e7\u05d8\u05d5\u05e4 \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0 \u05d1\u05de\u05d7\u05e9\u05d1 \u05d4\u05d6\u05d4."],
+["Found Claude at: {0}","\u05e7\u05dc\u05d5\u05d3 \u05e0\u05de\u05e6\u05d0 \u05d1\u05ea\u05d9\u05e7\u05d9\u05d9\u05d4 {0}"],
+["app.asar not found!","\u05d4\u05e7\u05d5\u05d1\u05e5 app.asar \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0."],
+["Node {0} is too old. This patch requires Node >= {1} (Node {2} is past end-of-life). Please upgrade Node from https://nodejs.org and re-run.","\u05d4\u05d2\u05e8\u05e1\u05d4 \u05d4\u05de\u05d5\u05ea\u05e7\u05e0\u05ea \u05e9\u05dc Node.js ({0}) \u05d9\u05e9\u05e0\u05d4 \u05de\u05d3\u05d9. \u05e0\u05d3\u05e8\u05e9\u05ea \u05d2\u05e8\u05e1\u05d4 {1} \u05d5\u05de\u05e2\u05dc\u05d4. \u05e2\u05d3\u05db\u05e0\u05d5 \u05de\u05db\u05d0\u05df \u05d5\u05e0\u05e1\u05d5 \u05e9\u05d5\u05d1: https://nodejs.org"],
+["Node.js is required. Please install Node.js (>= {0}) from https://nodejs.org and re-run.","\u05e0\u05d3\u05e8\u05e9 Node.js \u05d1\u05d2\u05e8\u05e1\u05d4 {0} \u05d5\u05de\u05e2\u05dc\u05d4. \u05d4\u05ea\u05e7\u05d9\u05e0\u05d5 \u05d0\u05d5\u05ea\u05d5 \u05de\u05db\u05d0\u05df \u05d5\u05e0\u05e1\u05d5 \u05e9\u05d5\u05d1: https://nodejs.org"],
+["Ignoring NODE_OPTIONS for the elevated patch run.","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de-NODE_OPTIONS \u05d1\u05d4\u05e8\u05e6\u05d4 \u05d4\u05d6\u05d5."],
+["Using Node {0} at {1}","\u05de\u05e9\u05ea\u05de\u05e9\u05d9\u05dd \u05d1-Node.js \u05d1\u05d2\u05e8\u05e1\u05d4 {0} \u05de\u05ea\u05d5\u05da {1}"],
+["Cannot secure {0} (see the warning above). The patch runs its helper only from this admin-only folder. Check that antivirus or policy is not blocking takeown/icacls on it, then re-run. Nothing was changed.","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d0\u05d1\u05d8\u05d7 \u05d0\u05ea {0} (\u05e8\u05d0\u05d5 \u05d0\u05ea \u05d4\u05d0\u05d6\u05d4\u05e8\u05d4 \u05dc\u05de\u05e2\u05dc\u05d4). \u05d1\u05d3\u05e7\u05d5 \u05e9\u05d4\u05d0\u05e0\u05d8\u05d9-\u05d5\u05d9\u05e8\u05d5\u05e1 \u05d0\u05d5 \u05de\u05d3\u05d9\u05e0\u05d9\u05d5\u05ea \u05d4\u05d0\u05e8\u05d2\u05d5\u05df \u05dc\u05d0 \u05d7\u05d5\u05e1\u05de\u05d9\u05dd \u05d0\u05ea takeown \u05d0\u05d5 icacls, \u05d5\u05e0\u05e1\u05d5 \u05e9\u05d5\u05d1. \u05e9\u05d5\u05dd \u05d3\u05d1\u05e8 \u05dc\u05d0 \u05d4\u05e9\u05ea\u05e0\u05d4."],
+["Nothing to apply: every option is off (RTL text, custom font, window layout, browser fingerprint, Hebrew interface, Claude Code in Hebrew). To return Claude to its original state, choose 'Remove the patch'. Nothing was changed.","\u05d0\u05d9\u05df \u05de\u05d4 \u05dc\u05d4\u05d7\u05d9\u05dc: \u05db\u05dc \u05d4\u05d0\u05e4\u05e9\u05e8\u05d5\u05d9\u05d5\u05ea \u05db\u05d1\u05d5\u05d9\u05d5\u05ea. \u05db\u05d3\u05d9 \u05dc\u05d4\u05d7\u05d6\u05d9\u05e8 \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05dc\u05de\u05e6\u05d1\u05d5 \u05d4\u05de\u05e7\u05d5\u05e8\u05d9, \u05dc\u05d7\u05e6\u05d5 \u05e2\u05dc \"\u05d4\u05e1\u05e8\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df\". \u05e9\u05d5\u05dd \u05d3\u05d1\u05e8 \u05dc\u05d0 \u05d4\u05e9\u05ea\u05e0\u05d4."],
+["Every Claude Desktop option is off, so Claude Desktop itself was left unchanged.","\u05db\u05dc \u05d4\u05d0\u05e4\u05e9\u05e8\u05d5\u05d9\u05d5\u05ea \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3 \u05d3\u05e1\u05e7\u05d8\u05d5\u05e4 \u05db\u05d1\u05d5\u05d9\u05d5\u05ea, \u05d5\u05dc\u05db\u05df \u05d4\u05d5\u05d0 \u05dc\u05d0 \u05d4\u05e9\u05ea\u05e0\u05d4."],
+["app.asar not found in the updated Claude at {0}!","\u05d4\u05e7\u05d5\u05d1\u05e5 app.asar \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0 \u05d1\u05d2\u05e8\u05e1\u05d4 \u05d4\u05de\u05e2\u05d5\u05d3\u05db\u05e0\u05ea \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3, \u05d1\u05ea\u05d9\u05e7\u05d9\u05d9\u05d4 {0}."],
+["Taking ownership of Claude directories...","\u05de\u05e7\u05d1\u05dc\u05d9\u05dd \u05d4\u05e8\u05e9\u05d0\u05d5\u05ea \u05dc\u05ea\u05d9\u05e7\u05d9\u05d5\u05ea \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3..."],
+["Creating secure backups...","\u05d9\u05d5\u05e6\u05e8\u05d9\u05dd \u05d2\u05d9\u05d1\u05d5\u05d9\u05d9\u05dd..."],
+["app.asar.bak created","\u05e0\u05d5\u05e6\u05e8 \u05d4\u05d2\u05d9\u05d1\u05d5\u05d9 app.asar.bak"],
+["claude.exe.bak created","\u05e0\u05d5\u05e6\u05e8 \u05d4\u05d2\u05d9\u05d1\u05d5\u05d9 claude.exe.bak"],
+["cowork-svc.exe.bak created","\u05e0\u05d5\u05e6\u05e8 \u05d4\u05d2\u05d9\u05d1\u05d5\u05d9 cowork-svc.exe.bak"],
+["Ensuring clean state before patching...","\u05de\u05d5\u05d5\u05d3\u05d0\u05d9\u05dd \u05de\u05e6\u05d1 \u05e0\u05e7\u05d9 \u05dc\u05e4\u05e0\u05d9 \u05d4\u05d4\u05d7\u05dc\u05d4..."],
+["Backup '{0}' appears corrupted ({1} bytes, expected valid {2}).","\u05e0\u05e8\u05d0\u05d4 \u05e9\u05d4\u05d2\u05d9\u05d1\u05d5\u05d9 {0} \u05e4\u05d2\u05d5\u05dd (\u05d2\u05d5\u05d3\u05dc: {1} \u05d1\u05ea\u05d9\u05dd, \u05e1\u05d5\u05d2 \u05e6\u05e4\u05d5\u05d9: {2})."],
+["Path: {0}","\u05e0\u05ea\u05d9\u05d1: {0}"],
+["Delete the corrupted backup file and re-run, or reinstall Claude:","\u05de\u05d7\u05e7\u05d5 \u05d0\u05ea \u05d4\u05d2\u05d9\u05d1\u05d5\u05d9 \u05d4\u05e4\u05d2\u05d5\u05dd \u05d5\u05e0\u05e1\u05d5 \u05e9\u05d5\u05d1, \u05d0\u05d5 \u05d4\u05ea\u05e7\u05d9\u05e0\u05d5 \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05de\u05d7\u05d3\u05e9:"],
+["Aborting before touching any live files.","\u05d4\u05e4\u05e2\u05d5\u05dc\u05d4 \u05e0\u05e2\u05e6\u05e8\u05ea \u05dc\u05e4\u05e0\u05d9 \u05e9\u05d9\u05e0\u05d5\u05d9 \u05e9\u05dc \u05e7\u05d5\u05d1\u05e5 \u05db\u05dc\u05e9\u05d4\u05d5."],
+["Restored {0} from backup","\u05d4\u05e7\u05d5\u05d1\u05e5 {0} \u05e9\u05d5\u05d7\u05d6\u05e8 \u05de\u05d4\u05d2\u05d9\u05d1\u05d5\u05d9"],
+["Phase 1: ASAR Injection","\u05e9\u05dc\u05d1 1: \u05d4\u05d5\u05e1\u05e4\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05dc\u05d0\u05e4\u05dc\u05d9\u05e7\u05e6\u05d9\u05d4"],
+["Original Hash: {0}","\u05d8\u05d1\u05d9\u05e2\u05ea \u05d4\u05e7\u05d5\u05d1\u05e5 \u05d4\u05de\u05e7\u05d5\u05e8\u05d9\u05ea: {0}"],
+["RTL text fix enabled (Hebrew/Arabic text direction in chats)","\u05db\u05d9\u05d5\u05d5\u05df \u05d4\u05d8\u05e7\u05e1\u05d8 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d5\u05d1\u05e2\u05e8\u05d1\u05d9\u05ea: \u05e4\u05d5\u05e2\u05dc"],
+["RTL text fix off (-Rtl off): text direction is left to Claude","\u05db\u05d9\u05d5\u05d5\u05df \u05d4\u05d8\u05e7\u05e1\u05d8: \u05db\u05d1\u05d5\u05d9, \u05d5\u05e7\u05dc\u05d5\u05d3 \u05e7\u05d5\u05d1\u05e2 \u05d0\u05d5\u05ea\u05d5"],
+["Custom font enabled: '{0}' for {1}, {2} (must be installed on this machine; disable with -CustomFont none)","\u05e4\u05d5\u05e0\u05d8 \u05de\u05d5\u05ea\u05d0\u05dd: {0}, \u05e2\u05d1\u05d5\u05e8 {1}, {2} (\u05d4\u05e4\u05d5\u05e0\u05d8 \u05e6\u05e8\u05d9\u05da \u05dc\u05d4\u05d9\u05d5\u05ea \u05de\u05d5\u05ea\u05e7\u05df \u05d1\u05de\u05d7\u05e9\u05d1)"],
+["Hebrew interface enabled: {0} (disable with -HebrewUi off)","\u05de\u05de\u05e9\u05e7 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05e4\u05d5\u05e2\u05dc: {0}"],
+["Browser fingerprint fix enabled (preview browser mimics real Chrome; disable with -FixBrowserFingerprint off)","\u05de\u05e0\u05d9\u05e2\u05ea \u05d4\u05d7\u05e1\u05d9\u05de\u05d5\u05ea \u05d1\u05d3\u05e4\u05d3\u05e4\u05df \u05d4\u05de\u05d5\u05d1\u05e0\u05d4 \u05e4\u05d5\u05e2\u05dc\u05ea"],
+["English app locale set to {0} (layout stays LTR on RTL-language Windows; disable with -ForceEnglishLocale off)","\u05e4\u05e8\u05d9\u05e1\u05ea \u05d4\u05d7\u05dc\u05d5\u05df \u05de\u05e9\u05de\u05d0\u05dc \u05dc\u05d9\u05de\u05d9\u05df \u05e4\u05d5\u05e2\u05dc\u05ea ({0})"],
+["Patching ASAR archive directly (no extraction)...","\u05de\u05e9\u05e0\u05d9\u05dd \u05d0\u05ea \u05d4\u05e7\u05d5\u05d1\u05e5 app.asar..."],
+["ASAR patch failed: {0}. app.asar was not modified.","\u05e9\u05d9\u05e0\u05d5\u05d9 \u05d4\u05e7\u05d5\u05d1\u05e5 app.asar \u05e0\u05db\u05e9\u05dc: {0}. \u05d4\u05e7\u05d5\u05d1\u05e5 \u05dc\u05d0 \u05d4\u05e9\u05ea\u05e0\u05d4."],
+["ASAR rewritten and verified in {0} ({1} entries, {2}).","\u05d4\u05e7\u05d5\u05d1\u05e5 app.asar \u05e0\u05db\u05ea\u05d1 \u05d5\u05e0\u05d1\u05d3\u05e7 (\u05d6\u05de\u05df: {0}, \u05e4\u05e8\u05d9\u05d8\u05d9\u05dd: {1}, \u05d2\u05d5\u05d3\u05dc: {2})."],
+["Main-process entry: {0}","\u05e7\u05d5\u05d1\u05e5 \u05d4\u05db\u05e0\u05d9\u05e1\u05d4 \u05e9\u05dc \u05d4\u05ea\u05d4\u05dc\u05d9\u05da \u05d4\u05e8\u05d0\u05e9\u05d9: {0}"],
+["Skipped non-renderer file (no DOM): {0}","\u05d3\u05d5\u05dc\u05d2 \u05e7\u05d5\u05d1\u05e5 \u05e9\u05dc\u05d0 \u05e7\u05e9\u05d5\u05e8 \u05dc\u05ea\u05e6\u05d5\u05d2\u05d4: {0}"],
+["Injected {0} into: {1}","\u05d4\u05e7\u05d5\u05d3 \u05e9\u05dc {0} \u05e0\u05d5\u05e1\u05e3 \u05dc\u05e7\u05d5\u05d1\u05e5 {1}"],
+["Left unchanged (not valid UTF-8): {0}","\u05e0\u05e9\u05d0\u05e8 \u05dc\u05dc\u05d0 \u05e9\u05d9\u05e0\u05d5\u05d9 (\u05dc\u05d0 UTF-8 \u05ea\u05e7\u05d9\u05df): {0}"],
+["Left unchanged (stored outside app.asar): {0}","\u05e0\u05e9\u05d0\u05e8 \u05dc\u05dc\u05d0 \u05e9\u05d9\u05e0\u05d5\u05d9 (\u05e0\u05de\u05e6\u05d0 \u05de\u05d7\u05d5\u05e5 \u05dc-app.asar): {0}"],
+["Injected main-process code into: {0}","\u05e7\u05d5\u05d3 \u05d4\u05ea\u05d4\u05dc\u05d9\u05da \u05d4\u05e8\u05d0\u05e9\u05d9 \u05e0\u05d5\u05e1\u05e3 \u05dc\u05e7\u05d5\u05d1\u05e5 {0}"],
+["Injected main-process code into 1 file(s).","\u05e7\u05d5\u05d3 \u05d4\u05ea\u05d4\u05dc\u05d9\u05da \u05d4\u05e8\u05d0\u05e9\u05d9 \u05e0\u05d5\u05e1\u05e3 \u05dc\u05e7\u05d5\u05d1\u05e5 \u05d0\u05d7\u05d3."],
+["No main-process code needed for the chosen options.","\u05d4\u05d0\u05e4\u05e9\u05e8\u05d5\u05d9\u05d5\u05ea \u05e9\u05e0\u05d1\u05d7\u05e8\u05d5 \u05dc\u05d0 \u05d3\u05d5\u05e8\u05e9\u05d5\u05ea \u05e7\u05d5\u05d3 \u05d1\u05ea\u05d4\u05dc\u05d9\u05da \u05d4\u05e8\u05d0\u05e9\u05d9."],
+["Main-process entry '{0}' not found or already patched.","\u05e7\u05d5\u05d1\u05e5 \u05d4\u05db\u05e0\u05d9\u05e1\u05d4 {0} \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0, \u05d0\u05d5 \u05e9\u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05db\u05d1\u05e8 \u05e0\u05de\u05e6\u05d0 \u05d1\u05d5."],
+["No renderer code needed for the chosen options (RTL text off, no custom font).","\u05d4\u05d0\u05e4\u05e9\u05e8\u05d5\u05d9\u05d5\u05ea \u05e9\u05e0\u05d1\u05d7\u05e8\u05d5 \u05dc\u05d0 \u05d3\u05d5\u05e8\u05e9\u05d5\u05ea \u05e7\u05d5\u05d3 \u05ea\u05e6\u05d5\u05d2\u05d4."],
+["Injected {0} into {1} file(s).","\u05d4\u05e7\u05d5\u05d3 \u05e9\u05dc {0} \u05e0\u05d5\u05e1\u05e3 \u05dc\u05e7\u05d1\u05e6\u05d9\u05dd (\u05db\u05de\u05d5\u05ea: {1})."],
+["Renderer JS files already patched or not found.","\u05e7\u05d5\u05d1\u05e6\u05d9 \u05d4\u05ea\u05e6\u05d5\u05d2\u05d4 \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0\u05d5, \u05d0\u05d5 \u05e9\u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05db\u05d1\u05e8 \u05e0\u05de\u05e6\u05d0 \u05d1\u05d4\u05dd."],
+["Browser fingerprint fix: this Claude version no longer creates its built-in browser the way the fix expects ('launch-preview-' sessions). The fix will likely do nothing until the patcher is updated.","\u05de\u05e0\u05d9\u05e2\u05ea \u05d7\u05e1\u05d9\u05de\u05d5\u05ea: \u05d1\u05d2\u05e8\u05e1\u05d4 \u05d4\u05d6\u05d5 \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3 \u05d4\u05d3\u05e4\u05d3\u05e4\u05df \u05d4\u05de\u05d5\u05d1\u05e0\u05d4 \u05d1\u05e0\u05d5\u05d9 \u05d0\u05d7\u05e8\u05ea. \u05db\u05e0\u05e8\u05d0\u05d4 \u05e9\u05d4\u05d0\u05e4\u05e9\u05e8\u05d5\u05ea \u05d4\u05d6\u05d5 \u05dc\u05d0 \u05ea\u05e9\u05e4\u05d9\u05e2 \u05e2\u05d3 \u05e9\u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05d9\u05e2\u05d5\u05d3\u05db\u05df."],
+["Browser fingerprint fix: Claude's browser tools now reset the user agent differently. While they are in use the built-in browser may show its own Electron identity.","\u05de\u05e0\u05d9\u05e2\u05ea \u05d7\u05e1\u05d9\u05de\u05d5\u05ea: \u05db\u05dc\u05d9 \u05d4\u05d3\u05e4\u05d3\u05e4\u05df \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3 \u05de\u05d0\u05e4\u05e1\u05d9\u05dd \u05d0\u05ea \u05d4\u05d6\u05d9\u05d4\u05d5\u05d9 \u05d1\u05d3\u05e8\u05da \u05d0\u05d7\u05e8\u05ea. \u05d1\u05d6\u05de\u05df \u05d4\u05e9\u05d9\u05de\u05d5\u05e9 \u05d1\u05d4\u05dd \u05d4\u05d3\u05e4\u05d3\u05e4\u05df \u05d4\u05de\u05d5\u05d1\u05e0\u05d4 \u05e2\u05dc\u05d5\u05dc \u05dc\u05d4\u05d6\u05d3\u05d4\u05d5\u05ea \u05db-Electron."],
+["Browser fingerprint fix: this Claude version matches what the fix expects.","\u05de\u05e0\u05d9\u05e2\u05ea \u05d4\u05d7\u05e1\u05d9\u05de\u05d5\u05ea \u05de\u05ea\u05d0\u05d9\u05de\u05d4 \u05dc\u05d2\u05e8\u05e1\u05d4 \u05d4\u05d6\u05d5 \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3."],
+["Patched ASAR archive failed the header check. Refusing to overwrite app.asar.","\u05d4\u05e7\u05d5\u05d1\u05e5 \u05d4\u05d7\u05d3\u05e9 \u05dc\u05d0 \u05e2\u05d1\u05e8 \u05d0\u05ea \u05d4\u05d1\u05d3\u05d9\u05e7\u05d4, \u05d5\u05dc\u05db\u05df app.asar \u05dc\u05d0 \u05d4\u05d5\u05d7\u05dc\u05e3."],
+["New Hash: {0}","\u05d8\u05d1\u05d9\u05e2\u05ea \u05d4\u05e7\u05d5\u05d1\u05e5 \u05d4\u05d7\u05d3\u05e9\u05d4: {0}"],
+["Phase 2 & 3: Executable Patching & Cert Synchronization","\u05e9\u05dc\u05d1\u05d9\u05dd 2 \u05d5-3: \u05e2\u05d3\u05db\u05d5\u05df \u05e7\u05d5\u05d1\u05e6\u05d9 \u05d4\u05d4\u05e4\u05e2\u05dc\u05d4 \u05d5\u05d4\u05d7\u05ea\u05d9\u05de\u05d5\u05ea"],
+["cowork-svc.exe signature starts at {0} (file size {1}).","\u05d4\u05d7\u05ea\u05d9\u05de\u05d4 \u05e9\u05dc cowork-svc.exe \u05de\u05ea\u05d7\u05d9\u05dc\u05d4 \u05d1\u05de\u05d9\u05e7\u05d5\u05dd {0} (\u05d2\u05d5\u05d3\u05dc \u05d4\u05e7\u05d5\u05d1\u05e5: {1})."],
+["No embedded certificate outside the Authenticode signature in cowork-svc.exe; skipping the byte swap (re-sign only).","\u05d0\u05d9\u05df \u05d1-cowork-svc.exe \u05d0\u05d9\u05e9\u05d5\u05e8 \u05de\u05d5\u05d8\u05d1\u05e2 \u05dc\u05d4\u05d7\u05dc\u05e4\u05d4, \u05d5\u05dc\u05db\u05df \u05d4\u05d5\u05d0 \u05e8\u05e7 \u05d9\u05d9\u05d7\u05ea\u05dd \u05de\u05d7\u05d3\u05e9."],
+["Target cowork-svc hole found at {0} (Size: {1} bytes).","\u05e0\u05de\u05e6\u05d0 \u05de\u05e7\u05d5\u05dd \u05dc\u05d0\u05d9\u05e9\u05d5\u05e8 \u05d1-cowork-svc.exe, \u05d1\u05de\u05d9\u05e7\u05d5\u05dd {0} (\u05d2\u05d5\u05d3\u05dc: {1} \u05d1\u05ea\u05d9\u05dd)."],
+["Original certificate subject (for reference): {0}","\u05e9\u05dd \u05d4\u05d0\u05d9\u05e9\u05d5\u05e8 \u05d4\u05de\u05e7\u05d5\u05e8\u05d9: {0}"],
+["Original certificate subject unavailable: {0}","\u05e9\u05dd \u05d4\u05d0\u05d9\u05e9\u05d5\u05e8 \u05d4\u05de\u05e7\u05d5\u05e8\u05d9 \u05dc\u05d0 \u05d6\u05de\u05d9\u05df: {0}"],
+["Using compact subject for binary fit: {0}","\u05de\u05e9\u05ea\u05de\u05e9\u05d9\u05dd \u05d1\u05e9\u05dd \u05d0\u05d9\u05e9\u05d5\u05e8 \u05e7\u05e6\u05e8: {0}"],
+["Generating self-signed certificate ({0})...","\u05d9\u05d5\u05e6\u05e8\u05d9\u05dd \u05d0\u05d9\u05e9\u05d5\u05e8 \u05d7\u05ea\u05d9\u05de\u05d4 \u05de\u05e7\u05d5\u05de\u05d9 ({0})..."],
+["Generated certificate fits! ({0}, Size: {1} bytes, {2})","\u05e0\u05d5\u05e6\u05e8 \u05d0\u05d9\u05e9\u05d5\u05e8 \u05d1\u05d2\u05d5\u05d3\u05dc \u05de\u05ea\u05d0\u05d9\u05dd ({0}, \u05d2\u05d5\u05d3\u05dc: {1} \u05d1\u05ea\u05d9\u05dd, {2})"],
+["Certificate too large ({0}: {1} bytes > {2}). Removing and trying a smaller key...","\u05d4\u05d0\u05d9\u05e9\u05d5\u05e8 \u05d2\u05d3\u05d5\u05dc \u05de\u05d3\u05d9 ({0}: {1} \u05d1\u05ea\u05d9\u05dd, \u05d4\u05de\u05e7\u05e1\u05d9\u05de\u05d5\u05dd {2}). \u05de\u05e0\u05e1\u05d9\u05dd \u05de\u05e4\u05ea\u05d7 \u05e7\u05d8\u05df \u05d9\u05d5\u05ea\u05e8..."],
+["Failed to generate a certificate small enough to fit the {0}-byte hole in cowork-svc.exe; even the smallest key config exceeded it.","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d9\u05e6\u05d5\u05e8 \u05d0\u05d9\u05e9\u05d5\u05e8 \u05e7\u05d8\u05df \u05de\u05e1\u05e4\u05d9\u05e7 \u05e2\u05d1\u05d5\u05e8 cowork-svc.exe (\u05d4\u05de\u05e7\u05d5\u05dd \u05d4\u05e4\u05e0\u05d5\u05d9: {0} \u05d1\u05ea\u05d9\u05dd)."],
+["Reading claude.exe into memory...","\u05e7\u05d5\u05e8\u05d0\u05d9\u05dd \u05d0\u05ea claude.exe..."],
+["Scanning {0} of claude.exe for ASAR hash matches...","\u05e1\u05d5\u05e8\u05e7\u05d9\u05dd \u05d0\u05ea claude.exe (\u05d2\u05d5\u05d3\u05dc: {0})..."],
+["Scanned {0}...","\u05e0\u05e1\u05e8\u05e7\u05d5 {0}"],
+["Writing patched claude.exe to disk...","\u05e9\u05d5\u05de\u05e8\u05d9\u05dd \u05d0\u05ea claude.exe \u05d4\u05de\u05e2\u05d5\u05d3\u05db\u05df..."],
+["Replaced {0} ASAR hash(es) in claude.exe","\u05d8\u05d1\u05d9\u05e2\u05ea \u05d4\u05e7\u05d5\u05d1\u05e5 \u05e2\u05d5\u05d3\u05db\u05e0\u05d4 \u05d1-claude.exe (\u05db\u05de\u05d5\u05ea: {0})"],
+["Old hash not found in claude.exe -- falling back to fuse-based bypass.","\u05d4\u05d8\u05d1\u05d9\u05e2\u05d4 \u05d4\u05d9\u05e9\u05e0\u05d4 \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0\u05d4 \u05d1-claude.exe. \u05e2\u05d5\u05d1\u05e8\u05d9\u05dd \u05dc\u05d3\u05e8\u05da \u05d4\u05d7\u05dc\u05d5\u05e4\u05d9\u05ea."],
+["Both byte-search and fuse-based bypass failed. Aborting before re-sign.","\u05e9\u05ea\u05d9 \u05d4\u05d3\u05e8\u05db\u05d9\u05dd \u05dc\u05e2\u05d3\u05db\u05d5\u05df claude.exe \u05e0\u05db\u05e9\u05dc\u05d5. \u05d4\u05e4\u05e2\u05d5\u05dc\u05d4 \u05e0\u05e2\u05e6\u05e8\u05ea \u05dc\u05e4\u05e0\u05d9 \u05d4\u05d7\u05ea\u05d9\u05de\u05d4."],
+["ASAR integrity bypassed via Electron fuse.","\u05d1\u05d3\u05d9\u05e7\u05ea \u05d4\u05ea\u05e7\u05d9\u05e0\u05d5\u05ea \u05e9\u05dc ASAR \u05db\u05d5\u05d1\u05ea\u05d4 \u05d1\u05d3\u05e8\u05da \u05d4\u05d7\u05dc\u05d5\u05e4\u05d9\u05ea."],
+["Re-signing claude.exe with self-signed certificate (this can take several seconds)...","\u05d7\u05d5\u05ea\u05de\u05d9\u05dd \u05de\u05d7\u05d3\u05e9 \u05d0\u05ea claude.exe (\u05d9\u05db\u05d5\u05dc \u05dc\u05e7\u05d7\u05ea \u05db\u05de\u05d4 \u05e9\u05e0\u05d9\u05d5\u05ea)..."],
+["Successfully re-signed claude.exe","\u05d4\u05e7\u05d5\u05d1\u05e5 claude.exe \u05e0\u05d7\u05ea\u05dd \u05de\u05d7\u05d3\u05e9"],
+["Re-signing claude.exe failed: {0}","\u05d4\u05d7\u05ea\u05d9\u05de\u05d4 \u05de\u05d7\u05d3\u05e9 \u05e9\u05dc claude.exe \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
+["Swapping cowork-svc cert and padding with {0} bytes of 0x00...","\u05de\u05d7\u05dc\u05d9\u05e4\u05d9\u05dd \u05d0\u05ea \u05d4\u05d0\u05d9\u05e9\u05d5\u05e8 \u05d1-cowork-svc.exe (\u05e8\u05d9\u05e4\u05d5\u05d3: {0} \u05d1\u05ea\u05d9\u05dd)..."],
+["Binary cert replacement completed in cowork-svc.exe","\u05d4\u05d0\u05d9\u05e9\u05d5\u05e8 \u05d1-cowork-svc.exe \u05d4\u05d5\u05d7\u05dc\u05e3"],
+["cowork-svc.exe restored from the original bytes (no embedded cert to swap).","\u05d4\u05e7\u05d5\u05d1\u05e5 cowork-svc.exe \u05e0\u05db\u05ea\u05d1 \u05de\u05d4\u05d2\u05e8\u05e1\u05d4 \u05d4\u05de\u05e7\u05d5\u05e8\u05d9\u05ea (\u05d0\u05d9\u05df \u05d0\u05d9\u05e9\u05d5\u05e8 \u05dc\u05d4\u05d7\u05dc\u05e4\u05d4)."],
+["Re-signing cowork-svc.exe with self-signed certificate (this can take several seconds)...","\u05d7\u05d5\u05ea\u05de\u05d9\u05dd \u05de\u05d7\u05d3\u05e9 \u05d0\u05ea cowork-svc.exe (\u05d9\u05db\u05d5\u05dc \u05dc\u05e7\u05d7\u05ea \u05db\u05de\u05d4 \u05e9\u05e0\u05d9\u05d5\u05ea)..."],
+["Successfully re-signed cowork-svc.exe","\u05d4\u05e7\u05d5\u05d1\u05e5 cowork-svc.exe \u05e0\u05d7\u05ea\u05dd \u05de\u05d7\u05d3\u05e9"],
+["Re-signing cowork-svc.exe failed: {0}","\u05d4\u05d7\u05ea\u05d9\u05de\u05d4 \u05de\u05d7\u05d3\u05e9 \u05e9\u05dc cowork-svc.exe \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
+["Private signing key wiped and verified gone (Root cert retained)","\u05de\u05e4\u05ea\u05d7 \u05d4\u05d7\u05ea\u05d9\u05de\u05d4 \u05d4\u05e4\u05e8\u05d8\u05d9 \u05e0\u05de\u05d7\u05e7, \u05d5\u05d4\u05de\u05d7\u05d9\u05e7\u05d4 \u05d0\u05d5\u05de\u05ea\u05d4"],
+["Cert with thumbprint {0} not found in My store; cannot verify key removal.","\u05d4\u05d0\u05d9\u05e9\u05d5\u05e8 {0} \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0 \u05d1\u05de\u05d0\u05d2\u05e8, \u05d5\u05dc\u05db\u05df \u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05dc\u05d0\u05de\u05ea \u05e9\u05d4\u05de\u05e4\u05ea\u05d7 \u05e0\u05de\u05d7\u05e7."],
+["Could not delete private key: {0}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05de\u05d7\u05d5\u05e7 \u05d0\u05ea \u05d4\u05de\u05e4\u05ea\u05d7 \u05d4\u05e4\u05e8\u05d8\u05d9: {0}"],
+["Signing private key could NOT be verified as deleted -- see the red banner below.","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05dc\u05d0\u05de\u05ea \u05e9\u05de\u05e4\u05ea\u05d7 \u05d4\u05d7\u05ea\u05d9\u05de\u05d4 \u05e0\u05de\u05d7\u05e7. \u05e8\u05d0\u05d5 \u05d0\u05ea \u05d4\u05d0\u05d6\u05d4\u05e8\u05d4 \u05d4\u05d0\u05d3\u05d5\u05de\u05d4 \u05dc\u05de\u05d8\u05d4."],
+["SIGNING KEY NOT VERIFIABLY WIPED -- ACTION RECOMMENDED","\u05de\u05e4\u05ea\u05d7 \u05d4\u05d7\u05ea\u05d9\u05de\u05d4 \u05d0\u05d5\u05dc\u05d9 \u05dc\u05d0 \u05e0\u05de\u05d7\u05e7, \u05d5\u05de\u05d5\u05de\u05dc\u05e5 \u05dc\u05d8\u05e4\u05dc \u05d1\u05d6\u05d4"],
+["The self-signed certificate is trusted machine-wide (Root store),","\u05d4\u05de\u05d7\u05e9\u05d1 \u05d4\u05d6\u05d4 \u05e1\u05d5\u05de\u05da \u05e2\u05dc \u05d0\u05d9\u05e9\u05d5\u05e8 \u05d4\u05d7\u05ea\u05d9\u05de\u05d4 \u05e9\u05dc \u05d4\u05ea\u05d9\u05e7\u05d5\u05df,"],
+["and its PRIVATE KEY may still exist on this machine. An attacker","\u05d5\u05d9\u05d9\u05ea\u05db\u05df \u05e9\u05d4\u05de\u05e4\u05ea\u05d7 \u05d4\u05e4\u05e8\u05d8\u05d9 \u05e9\u05dc\u05d5 \u05e2\u05d3\u05d9\u05d9\u05df \u05e0\u05de\u05e6\u05d0 \u05d1\u05de\u05d7\u05e9\u05d1. \u05ea\u05d5\u05e7\u05e3"],
+["with admin rights could reuse it to sign code Windows would trust.","\u05e2\u05dd \u05d4\u05e8\u05e9\u05d0\u05d5\u05ea \u05de\u05e0\u05d4\u05dc \u05d9\u05d5\u05db\u05dc \u05dc\u05d7\u05ea\u05d5\u05dd \u05d1\u05d5 \u05e2\u05dc \u05e7\u05d5\u05d3 \u05e9-Windows \u05d9\u05e1\u05de\u05d5\u05da \u05e2\u05dc\u05d9\u05d5."],
+["To neutralize it:","\u05d0\u05d9\u05da \u05de\u05d8\u05e4\u05dc\u05d9\u05dd:"],
+["* Reboot and re-run this patch (option 1) -- the wipe usually","* \u05d4\u05e4\u05e2\u05d9\u05dc\u05d5 \u05d0\u05ea \u05d4\u05de\u05d7\u05e9\u05d1 \u05de\u05d7\u05d3\u05e9 \u05d5\u05d4\u05d7\u05d9\u05dc\u05d5 \u05d0\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05e9\u05d5\u05d1. \u05d4\u05de\u05d7\u05d9\u05e7\u05d4 \u05d1\u05d3\u05e8\u05da \u05db\u05dc\u05dc"],
+["succeeds once no process is holding the key store, OR","\u05de\u05e6\u05dc\u05d9\u05d7\u05d4 \u05db\u05e9\u05d0\u05e3 \u05ea\u05d5\u05db\u05e0\u05d4 \u05dc\u05d0 \u05ea\u05d5\u05e4\u05e1\u05ea \u05d0\u05ea \u05d4\u05de\u05e4\u05ea\u05d7. \u05d0\u05e4\u05e9\u05e8\u05d5\u05ea \u05d0\u05d7\u05e8\u05ea:"],
+["* Run tools\\claude-removal-diag.ps1 to locate and remove the","* \u05d4\u05e8\u05d9\u05e6\u05d5 \u05d0\u05ea tools\\claude-removal-diag.ps1 \u05db\u05d3\u05d9 \u05dc\u05d0\u05ea\u05e8 \u05d5\u05dc\u05d4\u05e1\u05d9\u05e8"],
+["'Claude_RTL_SelfSigned' certificate and its key container.","\u05d0\u05ea \u05d4\u05d0\u05d9\u05e9\u05d5\u05e8 Claude_RTL_SelfSigned \u05d5\u05d0\u05ea \u05d4\u05de\u05e4\u05ea\u05d7 \u05e9\u05dc\u05d5."],
+["claude.exe or cowork-svc.exe not found. Binary patching skipped.","\u05d4\u05e7\u05d5\u05d1\u05e5 claude.exe \u05d0\u05d5 cowork-svc.exe \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0, \u05d5\u05dc\u05db\u05df \u05d4\u05e9\u05dc\u05d1 \u05d4\u05d6\u05d4 \u05d3\u05d5\u05dc\u05d2."],
+["Cleanup & Launch","\u05e0\u05d9\u05e7\u05d5\u05d9 \u05d5\u05e4\u05ea\u05d9\u05d7\u05ea \u05e7\u05dc\u05d5\u05d3"],
+["Update-shortcut refresh failed: {0}","\u05e8\u05e2\u05e0\u05d5\u05df \u05e7\u05d9\u05e6\u05d5\u05e8 \u05d4\u05d3\u05e8\u05da \u05dc\u05e2\u05d3\u05db\u05d5\u05df \u05e0\u05db\u05e9\u05dc: {0}"],
+["PATCH INSTALLATION COMPLETED SUCCESSFULLY! ENJOY!","\u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05d4\u05d5\u05d7\u05dc \u05d1\u05d4\u05e6\u05dc\u05d7\u05d4!"],
+["TRUST ANCHOR NOT PINNED -- AUTO-UPDATE WILL BE DISABLED","\u05de\u05e4\u05ea\u05d7 \u05d4\u05d0\u05d9\u05de\u05d5\u05ea \u05dc\u05d0 \u05e0\u05e9\u05de\u05e8, \u05d5\u05dc\u05db\u05df \u05d4\u05e2\u05d3\u05db\u05d5\u05df \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9 \u05db\u05d1\u05d5\u05d9"],
+["The pinned pubkey file was not written to:","\u05e7\u05d5\u05d1\u05e5 \u05de\u05e4\u05ea\u05d7 \u05d4\u05d0\u05d9\u05de\u05d5\u05ea \u05dc\u05d0 \u05e0\u05db\u05ea\u05d1 \u05d0\u05dc:"],
+["Most likely cause: this elevated session did not receive the","\u05d4\u05e1\u05d9\u05d1\u05d4 \u05d4\u05e1\u05d1\u05d9\u05e8\u05d4: \u05d4\u05d4\u05e8\u05e6\u05d4 \u05d4\u05d6\u05d5 \u05dc\u05d0 \u05e7\u05d9\u05d1\u05dc\u05d4 \u05d0\u05ea"],
+["CLAUDE_RTL_TRUSTED_PUBKEY env var from the launching process","\u05de\u05e4\u05ea\u05d7 \u05d4\u05d0\u05d9\u05de\u05d5\u05ea \u05de\u05d4\u05ea\u05d4\u05dc\u05d9\u05da \u05e9\u05d4\u05e4\u05e2\u05d9\u05dc \u05d0\u05d5\u05ea\u05d4"],
+["(usually an AV/EDR that strips the environment on UAC).","(\u05d1\u05d3\u05e8\u05da \u05db\u05dc\u05dc \u05d1\u05d2\u05dc\u05dc \u05ea\u05d5\u05db\u05e0\u05ea \u05d0\u05d1\u05d8\u05d7\u05d4)."],
+["Effect: auto-update and the 'Update Claude RTL' shortcut will","\u05d4\u05de\u05e9\u05de\u05e2\u05d5\u05ea: \u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05d5\u05e7\u05d9\u05e6\u05d5\u05e8 \u05d4\u05d3\u05e8\u05da Update Claude RTL"],
+["REFUSE to run until this is fixed (safe-by-default).","\u05dc\u05d0 \u05d9\u05e8\u05d5\u05e6\u05d5 \u05e2\u05d3 \u05e9\u05d6\u05d4 \u05d9\u05ea\u05d5\u05e7\u05df."],
+["Fix: re-run the installer from a clean PowerShell session:","\u05de\u05d4 \u05e2\u05d5\u05e9\u05d9\u05dd: \u05d4\u05e8\u05d9\u05e6\u05d5 \u05d0\u05ea \u05d4\u05d4\u05ea\u05e7\u05e0\u05d4 \u05de\u05d7\u05dc\u05d5\u05df PowerShell \u05d7\u05d3\u05e9:"],
+["Failed to install auto-patch task: {0}","\u05d4\u05e4\u05e2\u05dc\u05ea \u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
+["Detected legacy/encoded watcher -- upgrading to on-disk watcher.ps1 silently.","\u05e0\u05de\u05e6\u05d0\u05d4 \u05d2\u05e8\u05e1\u05d4 \u05d9\u05e9\u05e0\u05d4 \u05e9\u05dc \u05d4\u05de\u05e2\u05e7\u05d1, \u05d5\u05d4\u05d9\u05d0 \u05de\u05e9\u05d5\u05d3\u05e8\u05d2\u05ea."],
+["Watcher upgrade check failed: {0}","\u05d1\u05d3\u05d9\u05e7\u05ea \u05d4\u05e9\u05d3\u05e8\u05d5\u05d2 \u05e9\u05dc \u05d4\u05de\u05e2\u05e7\u05d1 \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
+["CRITICAL ERROR DETECTED DURING PATCHING!","\u05d0\u05d9\u05e8\u05e2\u05d4 \u05e9\u05d2\u05d9\u05d0\u05d4 \u05d7\u05de\u05d5\u05e8\u05d4 \u05d1\u05d6\u05de\u05df \u05d4\u05d7\u05dc\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df"],
+["Reason: {0}","\u05d4\u05e1\u05d9\u05d1\u05d4: {0}"],
+["INITIATING AUTOMATIC ROLLBACK TO PREVENT CORRUPTION...","\u05de\u05d7\u05d6\u05d9\u05e8\u05d9\u05dd \u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05d0\u05ea \u05d4\u05de\u05e6\u05d1 \u05d4\u05e7\u05d5\u05d3\u05dd..."],
+["Installation failed. See rollback status above.","\u05d4\u05d7\u05dc\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05e0\u05db\u05e9\u05dc\u05d4. \u05ea\u05d5\u05e6\u05d0\u05d5\u05ea \u05d4\u05e9\u05d7\u05d6\u05d5\u05e8 \u05de\u05d5\u05e4\u05d9\u05e2\u05d5\u05ea \u05dc\u05de\u05e2\u05dc\u05d4."],
+["RESTORING CLAUDE TO ORIGINAL STATE","\u05d4\u05d7\u05d6\u05e8\u05ea \u05e7\u05dc\u05d5\u05d3 \u05dc\u05de\u05e6\u05d1\u05d5 \u05d4\u05de\u05e7\u05d5\u05e8\u05d9"],
+["Executing Fallback Rollback...","\u05de\u05e9\u05d7\u05d6\u05e8\u05d9\u05dd \u05d0\u05ea \u05d4\u05de\u05e6\u05d1 \u05d4\u05e7\u05d5\u05d3\u05dd..."],
+["Claude Dir not found during rollback.","\u05d4\u05ea\u05d9\u05e7\u05d9\u05d9\u05d4 \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3 \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0\u05d4 \u05d1\u05d6\u05de\u05df \u05d4\u05e9\u05d7\u05d6\u05d5\u05e8."],
+["Restoring original files from backup...","\u05de\u05e9\u05d7\u05d6\u05e8\u05d9\u05dd \u05d0\u05ea \u05d4\u05e7\u05d1\u05e6\u05d9\u05dd \u05d4\u05de\u05e7\u05d5\u05e8\u05d9\u05d9\u05dd \u05de\u05d4\u05d2\u05d9\u05d1\u05d5\u05d9..."],
+["The following backup file(s) appear corrupted and CANNOT be used to restore: {0}","\u05e0\u05e8\u05d0\u05d4 \u05e9\u05d4\u05d2\u05d9\u05d1\u05d5\u05d9\u05d9\u05dd \u05d4\u05d0\u05dc\u05d4 \u05e4\u05d2\u05d5\u05de\u05d9\u05dd, \u05d5\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05dc\u05e9\u05d7\u05d6\u05e8 \u05de\u05d4\u05dd: {0}"],
+["ROLLBACK ABORTED: leaving the system in its current state to avoid making it worse.","\u05d4\u05e9\u05d7\u05d6\u05d5\u05e8 \u05e0\u05e2\u05e6\u05e8. \u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05e0\u05e9\u05d0\u05e8\u05ea \u05d1\u05de\u05e6\u05d1\u05d4 \u05d4\u05e0\u05d5\u05db\u05d7\u05d9 \u05db\u05d3\u05d9 \u05dc\u05d0 \u05dc\u05d4\u05d7\u05de\u05d9\u05e8 \u05d0\u05d5\u05ea\u05d5."],
+["To recover Claude, reinstall the application:","\u05db\u05d3\u05d9 \u05dc\u05ea\u05e7\u05df \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3, \u05d4\u05ea\u05e7\u05d9\u05e0\u05d5 \u05d0\u05d5\u05ea\u05d5 \u05de\u05d7\u05d3\u05e9:"],
+["Then download and install Claude Desktop again.","\u05d5\u05d0\u05d6 \u05d4\u05d5\u05e8\u05d9\u05d3\u05d5 \u05d5\u05d4\u05ea\u05e7\u05d9\u05e0\u05d5 \u05e9\u05d5\u05d1 \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05d3\u05e1\u05e7\u05d8\u05d5\u05e4."],
+["Could not snapshot {0} before rollback: {1}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05e9\u05de\u05d5\u05e8 \u05e2\u05d5\u05ea\u05e7 \u05e9\u05dc {0} \u05dc\u05e4\u05e0\u05d9 \u05d4\u05e9\u05d7\u05d6\u05d5\u05e8: {1}"],
+["Restored {0}","\u05d4\u05e7\u05d5\u05d1\u05e5 {0} \u05e9\u05d5\u05d7\u05d6\u05e8"],
+["Failed to copy {0} back: {1}","\u05d4\u05e9\u05d7\u05d6\u05d5\u05e8 \u05e9\u05dc {0} \u05e0\u05db\u05e9\u05dc: {1}"],
+["Backup for {0} not found.","\u05dc\u05d0 \u05e0\u05de\u05e6\u05d0 \u05d2\u05d9\u05d1\u05d5\u05d9 \u05e9\u05dc {0}."],
+["Cleaning up custom certificates...","\u05de\u05e1\u05d9\u05e8\u05d9\u05dd \u05d0\u05ea \u05d0\u05d9\u05e9\u05d5\u05e8\u05d9 \u05d4\u05d7\u05ea\u05d9\u05de\u05d4 \u05e9\u05dc \u05d4\u05ea\u05d9\u05e7\u05d5\u05df..."],
+["Custom certificates removed from system store.","\u05d0\u05d9\u05e9\u05d5\u05e8\u05d9 \u05d4\u05d7\u05ea\u05d9\u05de\u05d4 \u05e9\u05dc \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05d4\u05d5\u05e1\u05e8\u05d5."],
+["Failed to remove some certificates.","\u05d7\u05dc\u05e7 \u05de\u05d0\u05d9\u05e9\u05d5\u05e8\u05d9 \u05d4\u05d7\u05ea\u05d9\u05de\u05d4 \u05dc\u05d0 \u05d4\u05d5\u05e1\u05e8\u05d5."],
+["ROLLBACK ABORTED: backup integrity check failed. System left in its current state - see messages above.","\u05d4\u05e9\u05d7\u05d6\u05d5\u05e8 \u05e0\u05e2\u05e6\u05e8: \u05d4\u05d2\u05d9\u05d1\u05d5\u05d9 \u05dc\u05d0 \u05e2\u05d1\u05e8 \u05d0\u05ea \u05d1\u05d3\u05d9\u05e7\u05ea \u05d4\u05ea\u05e7\u05d9\u05e0\u05d5\u05ea. \u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05e0\u05e9\u05d0\u05e8\u05d4 \u05d1\u05de\u05e6\u05d1\u05d4 \u05d4\u05e0\u05d5\u05db\u05d7\u05d9, \u05d5\u05d4\u05e4\u05e8\u05d8\u05d9\u05dd \u05dc\u05de\u05e2\u05dc\u05d4."],
+["ROLLBACK COMPLETED SUCCESSFULLY.","\u05d4\u05e9\u05d7\u05d6\u05d5\u05e8 \u05d4\u05e1\u05ea\u05d9\u05d9\u05dd \u05d1\u05d4\u05e6\u05dc\u05d7\u05d4."],
+["ROLLBACK FINISHED WITH NO RESTORES (no backups available).","\u05dc\u05d0 \u05d4\u05d9\u05d4 \u05de\u05d4 \u05dc\u05e9\u05d7\u05d6\u05e8, \u05db\u05d9 \u05d0\u05d9\u05df \u05d2\u05d9\u05d1\u05d5\u05d9\u05d9\u05dd."],
+["Restore aborted - see messages above.","\u05d4\u05e9\u05d7\u05d6\u05d5\u05e8 \u05e0\u05e2\u05e6\u05e8. \u05d4\u05e4\u05e8\u05d8\u05d9\u05dd \u05dc\u05de\u05e2\u05dc\u05d4."],
+["Restore process completed. Claude is back to original.","\u05d4\u05e9\u05d7\u05d6\u05d5\u05e8 \u05d4\u05e1\u05ea\u05d9\u05d9\u05dd. \u05e7\u05dc\u05d5\u05d3 \u05d7\u05d6\u05e8 \u05dc\u05de\u05e6\u05d1\u05d5 \u05d4\u05de\u05e7\u05d5\u05e8\u05d9."],
+["Restore process finished, but no backups were found.","\u05d4\u05e9\u05d7\u05d6\u05d5\u05e8 \u05d4\u05e1\u05ea\u05d9\u05d9\u05dd, \u05d0\u05d1\u05dc \u05dc\u05d0 \u05e0\u05de\u05e6\u05d0\u05d5 \u05d2\u05d9\u05d1\u05d5\u05d9\u05d9\u05dd."],
+["Could not save the setting: {0}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05e9\u05de\u05d5\u05e8 \u05d0\u05ea \u05d4\u05d4\u05d2\u05d3\u05e8\u05d4: {0}"],
+["Preview mode: the window works, but every action is simulated.","\u05ea\u05e6\u05d5\u05d2\u05d4 \u05de\u05e7\u05d3\u05d9\u05de\u05d4: \u05d4\u05d7\u05dc\u05d5\u05df \u05e2\u05d5\u05d1\u05d3, \u05d0\u05d1\u05dc \u05db\u05dc \u05d4\u05e4\u05e2\u05d5\u05dc\u05d5\u05ea \u05de\u05d3\u05d5\u05de\u05d5\u05ea."],
+["INSTALLING CLAUDE SMART RTL PATCH (PREVIEW)","\u05d4\u05d7\u05dc\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05e2\u05dc \u05e7\u05dc\u05d5\u05d3 (\u05ea\u05e6\u05d5\u05d2\u05d4 \u05de\u05e7\u05d3\u05d9\u05de\u05d4)"],
+["Settings: text direction {0}, font '{1}' ({2}, {3}), layout {4}, fingerprint {5}, Hebrew UI {6}, Claude Code {7}","\u05d4\u05d4\u05d2\u05d3\u05e8\u05d5\u05ea: \u05db\u05d9\u05d5\u05d5\u05df \u05d8\u05e7\u05e1\u05d8: {0}. \u05e4\u05d5\u05e0\u05d8: {1} (\u05d4\u05d9\u05e7\u05e3: {2}, \u05d4\u05e4\u05e2\u05dc\u05d4: {3}). \u05e4\u05e8\u05d9\u05e1\u05d4: {4}. \u05de\u05e0\u05d9\u05e2\u05ea \u05d7\u05e1\u05d9\u05de\u05d5\u05ea: {5}. \u05de\u05de\u05e9\u05e7 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea: {6}. \u05e7\u05dc\u05d5\u05d3 \u05e7\u05d5\u05d3 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea: {7}."],
+["Stopping Claude Desktop and its service...","\u05e1\u05d5\u05d2\u05e8\u05d9\u05dd \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05d3\u05e1\u05e7\u05d8\u05d5\u05e4 \u05d5\u05d0\u05ea \u05e9\u05d9\u05e8\u05d5\u05ea \u05d4\u05e8\u05e7\u05e2 \u05e9\u05dc\u05d5..."],
+["Claude Desktop stopped.","\u05e7\u05dc\u05d5\u05d3 \u05d3\u05e1\u05e7\u05d8\u05d5\u05e4 \u05e0\u05e1\u05d2\u05e8."],
+["Patching app.asar...","\u05de\u05e9\u05e0\u05d9\u05dd \u05d0\u05ea \u05d4\u05e7\u05d5\u05d1\u05e5 app.asar..."],
+["Injecting the RTL payload into the renderer chunks...","\u05de\u05d5\u05e1\u05d9\u05e4\u05d9\u05dd \u05d0\u05ea \u05e7\u05d5\u05d3 \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05dc\u05e7\u05d5\u05d1\u05e6\u05d9 \u05d4\u05ea\u05e6\u05d5\u05d2\u05d4..."],
+["app.asar patched (preview: not written).","\u05d4\u05e7\u05d5\u05d1\u05e5 app.asar \u05e2\u05d5\u05d3\u05db\u05df (\u05ea\u05e6\u05d5\u05d2\u05d4 \u05de\u05e7\u05d3\u05d9\u05de\u05d4: \u05dc\u05d0 \u05e0\u05db\u05ea\u05d1)."],
+["Updating the ASAR hash in claude.exe...","\u05de\u05e2\u05d3\u05db\u05e0\u05d9\u05dd \u05d0\u05ea \u05d8\u05d1\u05d9\u05e2\u05ea \u05d4\u05e7\u05d5\u05d1\u05e5 \u05d1-claude.exe..."],
+["Preview mode: nothing on this computer was changed.","\u05ea\u05e6\u05d5\u05d2\u05d4 \u05de\u05e7\u05d3\u05d9\u05de\u05d4: \u05e9\u05d5\u05dd \u05d3\u05d1\u05e8 \u05d1\u05de\u05d7\u05e9\u05d1 \u05dc\u05d0 \u05d4\u05e9\u05ea\u05e0\u05d4."],
+["Starting Claude Desktop...","\u05e4\u05d5\u05ea\u05d7\u05d9\u05dd \u05d0\u05ea \u05e7\u05dc\u05d5\u05d3 \u05d3\u05e1\u05e7\u05d8\u05d5\u05e4..."],
+["Auto re-patch answer: {0} (preview: no task installed).","\u05d4\u05ea\u05e9\u05d5\u05d1\u05d4 \u05dc\u05d2\u05d1\u05d9 \u05d4\u05d7\u05dc\u05d4 \u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea: {0} (\u05ea\u05e6\u05d5\u05d2\u05d4 \u05de\u05e7\u05d3\u05d9\u05de\u05d4: \u05dc\u05d0 \u05d4\u05d5\u05ea\u05e7\u05e0\u05d4 \u05de\u05e9\u05d9\u05de\u05d4)."],
+["RESTORING CLAUDE TO ORIGINAL STATE (PREVIEW)","\u05d4\u05d7\u05d6\u05e8\u05ea \u05e7\u05dc\u05d5\u05d3 \u05dc\u05de\u05e6\u05d1\u05d5 \u05d4\u05de\u05e7\u05d5\u05e8\u05d9 (\u05ea\u05e6\u05d5\u05d2\u05d4 \u05de\u05e7\u05d3\u05d9\u05de\u05d4)"],
+["Restoring app.asar and claude.exe from backup...","\u05de\u05e9\u05d7\u05d6\u05e8\u05d9\u05dd \u05d0\u05ea app.asar \u05d5\u05d0\u05ea claude.exe \u05de\u05d4\u05d2\u05d9\u05d1\u05d5\u05d9..."],
+["Preview mode: no shortcut was created.","\u05ea\u05e6\u05d5\u05d2\u05d4 \u05de\u05e7\u05d3\u05d9\u05de\u05d4: \u05dc\u05d0 \u05e0\u05d5\u05e6\u05e8 \u05e7\u05d9\u05e6\u05d5\u05e8 \u05d3\u05e8\u05da."],
+["Removing Auto-Update Watcher (Scheduled Task)...","\u05de\u05db\u05d1\u05d9\u05dd \u05d0\u05ea \u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea (\u05de\u05e9\u05d9\u05de\u05d4 \u05de\u05ea\u05d5\u05d6\u05de\u05e0\u05ea)..."],
+["Preview mode: the scheduled task was not changed.","\u05ea\u05e6\u05d5\u05d2\u05d4 \u05de\u05e7\u05d3\u05d9\u05de\u05d4: \u05d4\u05de\u05e9\u05d9\u05de\u05d4 \u05d4\u05de\u05ea\u05d5\u05d6\u05de\u05e0\u05ea \u05dc\u05d0 \u05d4\u05e9\u05ea\u05e0\u05ea\u05d4."]
+]
+// --- PATCHER GUI LOG HE END ---
+'@
+
+# Heebo (SIL Open Font License 1.1, https://github.com/OdedEzer/heebo), Regular and
+# SemiBold with Hebrew and Latin only, for the patcher window. Plain font files in
+# base64, spliced in from src/gui-font by tools/build-payload.ps1; nothing runs from it.
+$PATCHER_GUI_FONT = @'
+// --- PATCHER GUI FONT START ---
+# heebo-regular.ttf
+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
+AVQFxAALAABBIiY1NDYzMhYVFAYBBSItLSIiLS0FMywcICkpIB8pAAABALYFMwFUBcQACwAAQSImNTQ2MzIWFRQGAQUiLS0iIi0tBTMsHCApKSAfKQAAAwII
+/VEDn/9WAAsAFwAjAABBIiY1NDYzMhYVFAYTIiY1NDYzMhYVFAYnIiY1NDYzMhYVFAYCViEtLSEiLCzZIS0tISIsLJ8iLS0iIS0t/sQtHCApKSAfKv6NLRwg
+KiogHyq6LBwgKisfHykAAQDuAg0BiwKgAAsAAEEiJjU0NjMyFhUUBgE8IS0tISItLQINLR0fKiofHysAAAEA8AVNAtcFuAADAABTNSEV8AHnBU1rawAAAQCg
+BTMBPQXEAAsAAFMiJjU0NjMyFhUUBu4hLS0hIi0tBTMsHCApKSAfKQABAZn9ywMS/z0AFgAAQSImNTQ2NzY2NyM1IRUjFhYXFhYVFAYCWCItGAsFBgGfAXmb
+AQgECxct/cstHBsuIw44GV5eGTcOJC4bHyoAAQAyBLABDgWCAAsAAFMiJjU0NjMyFhUUBp82Nzc2Njk5BLA9Kyw+PiwrPQABAGQEugIHBd8AAwAAQSMBMwIH
+oP794gS6ASX//wBkBLoCBwXfBAYA4AAAAAAAAQAAAOIAYQAGAFcABgABAAAAAAAAAAAAAAAAAAMAAQAAAAAAHABeAJUAwQDjAP4BOwFXAWMBgwGlAbgB3gH0
+Ai4CVQKYAskDEwMmA0sDYwOSA7EDyAPlBDAEcQSmBOYFHgVBBZUFvQXaBeYF8QX8BhkGOgZGBooGtAbpBywHbgeTB9kIAAgoCEAIbAiKCLYI0wjfCSYJcAmc
+CcYJ7An3CgIKDgouCjkKRApvCnoKjAqXCrwKyArXCuMK7gsCCw4LKQtaC2YLdguCC5MLngu/C8oL1QvuC/kMDQxBDE0MXQx6DIYMzgzaDQoNMw0/DXcNgw2P
+DbINzw3bDgMODw4mDjEOZQ5wDnsOig6ZDqUO2A7kDvAO/A8LDzsPYA9zD5sPvw/ZD+0QBBA4EEQQUBBrEKQQtRDjETIRThGHEc4R4hI/EoYShhKGEqoSzhLk
+EwoTGBMuE0QTUBNcE2wTihPIE98T9xQaFD4USxRZFGIUaxR5FIcUlRSiFM4U+hUwFWUVeBWKFaAVxhXSFd4V9BYLFhcWIxY7FlUWcBaAFpMXGRd1F9gYCxgY
+GG0YrRjhGPYZDhkiGToZUhl+GZYaARoYGj4akxrAGv8bFhs8G3IbfxufG7YbzRwDHBocJxw9HGMceRyHHI8AAAABAAAAAxma+rbloF8PPPUAAwgAAAAAAOFs
+ThwAAAAA4YPLtvyU/VEHWQfKAAAABgACAAAAAAAABRQArQU6ABwE/ACpBTUAdwVAAKkEjACpBGwAqQVzAHoFtQCpAi4AtwRqADUFBQCpBE8AqQb9AKkFtQCp
+BYIAdgUNAKkFggBtBO0AqQTAAFEExgAyBTAAjAUZAB0HGQA9BQUAOgTOAA8EywBXBFsAbQR+AIwEMQBcBIQAXwQ/AF0CyAA9BH4AYARoAIwCAACSAfwAnAH8
+AJAB9/+/Aff/vwQPAI0B8gCcBwMAiwRrAIwEkQBcBH4AjASNAF8CtgCMBCEAXwKeAAkEaQCIA+EAIQYDACsD+AApA8kAFgP4AFkFkQA9BtUAPQbVAD0EjAA9
+BG8AHwUiAJgFIgCYBSIAmAUiAJgENwA9BDcAPQQ3AD0DGAAUAxgAFAQrADwEKwA8BLQAlAS0AJQCXABkAlz/+QJcAGQC1ABMAtQATATbALUE7wC1BO8AtQJq
+ADcCagAOA/YAQQP2AEEETQBRBE0AUQRNAFEEHABTBBwAUwUVALQFEwCEBRMAhAJNAFYC5gA8AuYAPAUZAGcFGQBnBKEAPQS/AI8EvwCPBQQAjgUEAI4FBACO
+BEgAOwRfADsEXwA7BPkAswT5ALMD7QA8A+0APAZaALUGWgC1BloAtQZaALUGWgC1BloAtQT/AAkE/wAJBMYANwJ0ADcE1QA3BMIAPQcUAJgFQwA8Bl8AlAYb
+AFEFiQBTBuQAcgWbADwG2wAJBLcAZATVADcEqwBTBH8AcwR/AKsEfwBdBH8AXwR/ADUEfwCaBH8AhQR/AE4EfwBxBH8AZAH8AAAB/AAAAAD80QAA/JQBVwAP
+AqAAGwIFADwCHQCQAZMAHAHyAIUBsgApBVsAkwIRAKEDyQBLAhgAkwKzAIsDcgAcBO8AeANOABIDSQApAcMAbgIdAJACNQAlBUAAeAY/AFgDnQAEAr4AhQLK
+ACcCtgBAArYAFAIhAJICIQAKAZkAJALFACQC1wBpAt4APAGbAGABmwAwA8EAZAPBAGcCZwBsAmcAWgKSAIgBZgBnBGgAPwcuAGgE+gBlBkkAWweNAFAB9QCw
+BH8AbgR/AGAGugCYBEwAMwRMAGQETACFBEwAewRMAI0FFABUBEwAvAXcAGkAAAThAAACBwAAASMAAAEtAAABLAAAAgcAAAGVAAABlQAAAYsAAAGZAAAAtgAA
+ALYAAAIIAAAA7gAAAPAAAACgAAABmQAAADIAAABkAmsAZAABAAAIYvyiAAAHovyU+oIHWQABAAAAAAAAAAAAAAAAAAAA4gAEBEEBkAAFAAAFMwTNAAAAmgUz
+BM0AAALNAGQCiQAAAAAAAAAAAAAAAIAACANAAAAKAAAAAAAAAABOT05FAMAAIPtPCGL8ogAACGIDXgAAACAAAAAABDoFsAAAACAAAwAAAAIAAAADAAAAFAAD
+AAEAAAAUAAQCKAAAAFAAQAAFABAALwA5AEAAWgBgAGkAagB6AH4AoACpAKsAtwC7ANcFvAW/BcIFxwXqBfQgDyAUIBogHiAiICYgOiCqIKwhIvsd+yj7Nvs8
++z77QftE+0///wAAACAAMAA6AEEAWwBhAGoAawB7AKAAqQCrALcAuwDXBbAFvgXBBccF0AXwIA4gEyAYIBwgIiAmIDkgqiCsISL7Hfsf+yn7OPs++0D7Q/tG
+//8AAABXAAD/wAAA/7r/vP+9AAD/8gAXAAz/6P/9//D7HwAAAAD7FwAAAADgheCVAAAAAOB+4HbggOAb4BjfnwVcBVsAAAAABR8AAAAAAAAAAQBQAAAAbAAA
+AHYAAAAAAAAAegAAAAAAAAAAAAAAAAAAAHIAdAAAAHQAqAAAAAAArACwAAAAAAAAAAAAAAAAAAAAAACkAL4AAADEAMYAyAAAAJEAnQC7AKIAwwDNAL8AvACr
+AKwAoQDGAJkApwCYAKMAmgCbAMoAyADJAJ4AvgCvAKQAsADMAKoA4QCtAMIArgDLAJcA3ADOAN0APQBBAEQARgBIAEoATQBPAFAAUgBUAFYAWQBbAFwAXgBf
+AGEAYwBkAGYAaQBqAGwAbgBwAHYAhAB4AIUAlQCWALUAtgCxALMAtACyAL0AcQByAHMAdAA+AD8AQABCAEUARwBJAEsATgBRAFMAVQBXAFoAYABiAGUAZwBr
+AG0AbwB1AHcATABDAFgAaACGAAAAEADGAAMAAQQJAAAAmAAAAAMAAQQJAAEACgCYAAMAAQQJAAIADgCiAAMAAQQJAAMAMACwAAMAAQQJAAQAGgDgAAMAAQQJ
+AAUAGgD6AAMAAQQJAAYAGgEUAAMAAQQJAAgAHgEuAAMAAQQJAAkAEgFMAAMAAQQJAAsAIgFeAAMAAQQJAAwAIgFeAAMAAQQJAA0BIgGAAAMAAQQJAA4ANgKi
+AAMAAQQJABkACgCYAAMAAQQJAQIADALYAAMAAQQJAQYADgCiAEMAbwBwAHkAcgBpAGcAaAB0ACAAMgAwADEANAAgAFQAaABlACAASABlAGUAYgBvACAAUABy
+AG8AagBlAGMAdAAgAEEAdQB0AGgAbwByAHMAIAAoAGgAdAB0AHAAcwA6AC8ALwBnAGkAdABoAHUAYgAuAGMAbwBtAC8ATwBkAGUAZABFAHoAZQByAC8AaABl
+AGUAYgBvACkASABlAGUAYgBvAFIAZQBnAHUAbABhAHIAMwAuADEAMAAwADsATgBPAE4ARQA7AEgAZQBlAGIAbwAtAFIAZQBnAHUAbABhAHIASABlAGUAYgBv
+ACAAUgBlAGcAdQBsAGEAcgBWAGUAcgBzAGkAbwBuACAAMwAuADEAMAAwAEgAZQBlAGIAbwAtAFIAZQBnAHUAbABhAHIARQB6AGUAcgAgAFQAeQBwAGUAIABI
+AG8AdQBzAGUATwBkAGUAZAAgAEUAegBlAHIAZQB6AGUAcgB0AHkAcABlAGgAbwB1AHMAZQAuAGMAbwBtAFQAaABpAHMAIABGAG8AbgB0ACAAUwBvAGYAdAB3
+AGEAcgBlACAAaQBzACAAbABpAGMAZQBuAHMAZQBkACAAdQBuAGQAZQByACAAdABoAGUAIABTAEkATAAgAE8AcABlAG4AIABGAG8AbgB0ACAATABpAGMAZQBu
+AHMAZQAsACAAVgBlAHIAcwBpAG8AbgAgADEALgAxAC4AIABUAGgAaQBzACAAbABpAGMAZQBuAHMAZQAgAGkAcwAgAGEAdgBhAGkAbABhAGIAbABlACAAdwBp
+AHQAaAAgAGEAIABGAEEAUQAgAGEAdAA6ACAAaAB0AHQAcABzADoALwAvAHMAYwByAGkAcAB0AHMALgBzAGkAbAAuAG8AcgBnAC8ATwBGAEwAaAB0AHQAcABz
+ADoALwAvAHMAYwByAGkAcAB0AHMALgBzAGkAbAAuAG8AcgBnAC8ATwBGAEwAVwBlAGkAZwBoAHQAAAADAAAAAAAA/2oAZAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAEAAf//AA8AAQACAA4AAABIAAAAhgACAAkAAQAjAAEAJQAmAAEAKAA3AAEAOAA8AAIAPQB3AAEAeAB4AAIAeQCFAAEAwQDBAAEAzgDeAAMADgAFABgAIAAg
+AC4ANgACAAEAOAA8AAAAAQAEAAECyAACAAYACgABAkcAAQSOAAEABAABAkYAAQAEAAECOAABAAIAAAAMAAAAIgACAAMAzwDXAAAA2gDaAAkA3gDeAAoAAQAB
+ANwAAAABAAAACgBGAHAAA0RGTFQAFGhlYnIAImxhdG4ALgAEAAAAAP//AAIAAQACAAQAAAAA//8AAQACAAQAAAAA//8AAgAAAAIAA2tlcm4AFGtlcm4AHG1h
+cmsAIgAAAAIAAQAAAAAAAQABAAAAAgACAAMABAAKBSYFWhCGAAIACAABAAgAAQBcAAQAAAApALIA8AECARQBNgFkAXYBmAHOAewCFgIoAjoCnAKiAtgDCgMo
+A6oDyAPSA+QD6gP4BA4EFAQeBCgEQgRsBHoElASaBKQErgS0BL4EzATWBOAE8gABACkAAQACAAMABQAGAAgACwAMAA8AEAARABIAFAAVABYAFwAYABkAGgAb
+ABwAHQAfACAAIgAoACsALAAvADEAMwA0ADUANwCRAKcAqwCtAK8AtgC8AA8AD//sABT/hwAV/+8AFv+yABf/1gAZ/28AK//UACz/9AAx/+8AMv/1ADP/zgA0
+/98ANwAMAJ7/sQC8/4gABAABAAAAFP/lABb/6AAZ/8kABAAU/+MArP/mAK7/7wCw//QACAAUABQAFgAAAB3/7QAg/+4ALP/tADL/7wAz/+YANP/qAAsAAf9C
+AAr/KwAUABQAFgAAABv/3gAd/+sALP/rAC//5gAy/+oAM//oAJj+8gAEAAEAEgAU/+MAGAARABn/5AAIAA//4QAd/+YAK//+ACz/5QAy/+kAM//YADT/wQCn
+/2UADQABABMAD//AABT/LQAV/+UAFv81ABf/ngAZ/u0AMv/vADP/hAA0/8gAkQAAAKb+PgC8/twABwAB/+sAFP+wABb/6gAY/+oAGf/VABr/6QCY/4gACgAB
+/1IACv9HABj/zwAa/90AG//1AB3/8wAs//MAMQAOADMADwCY/nMABAAU/94AFv/kABf/7AAZ/90ABAABAAAAFP/LABb/7QAZ/9AAGAAB/4wACv8mAA//5AAT
+//AAFAAQABYAEAAXAA8AGQAQABv/XQAd/6YAK/+lACz/OgAv/74AMP+wADL/vAAz/68ANP/QADX/swA3/8QAkf/GAJj/AgCn/vQAt/9cALj/aAABAAH/6gAN
+AAH/tQAP//MAG//SAB3/1AAs/9IAL//iADL/5AAz//UAmP8oAKf/bgCsABQArgATALAAEQAMAAH/1QAUAA4AG//fAB3/4QAs/+EAL//rADL/7QCY/3MAp//E
+AKwADwCuAA4AsAAMAAcAD//nABYADgAd/+YALP/rADL/6wAz/+EAp/9uACAAAf9vAAr/oAAP/+MAE//wABQAEQAV/6AAFgASABcAEQAYAA0AGQASABv/wAAd
+/78AIP/qACv/2AAs/78AL//YADD/xgAx/+oAMv/ZADP/7AA1/+kAN//iAJj/GwCg/9MAof/PAKf/cQCsABQArgATALAAEgC3/64AuP/NAL//4gAHAAEADQAP
+/+YAHf/rACz/6wAy/+0AM//lADT/5QACADP/8QC8/+oABAAz//UANf/xADf/8QC8/+MAAQC8//UAAwAz//MAtv+/ALz/8gAFAB3/6ACsABQArgATALAAEgC8
+ABAAAQC2/6EAAgAd/+wALAAAAAIAtv+MALz/rgAGADEAAAAz//EANf/rADf/8AC2/5MAvP+kAAoAG//hAB3/7QAgABQALP/dADEAMgAzABIANAARAJj/VwC2
+AA8AvAAQAAMALP/jADEAAAC2ABYABgAb//EAHf/zACAADQAs//EAmP9eALwADwABAJj/hAACAB3/7AAs/9oAAgAd//AALP/wAAEAFP/GAAIAFAAAABYAAAAD
+ABYAFAAXACQAGQAWAAIACv/sABX/7AACAAr/7gAV/+4ABAAd/6EAKQADACz/cQAw/yMACAAB/4gAG//OAB3/xQAr/+wALP+oADD/pQAxAAAANAALAAIACAAB
+AAgAAQAQAAQAAAADABoAIAAmAAEAAwCYAKMAvAABALz+7QABAKP/CgABALz/1QAEAAAAAQAIAAEADAAWAAUAPgCEAAIAAQDOAN4AAAACAAYAAQAjAAAAJQAm
+ACMAKAA3ACUAPQB3ADUAeQCFAHAAwQDBAH0AEQAAC2IAAQtoAAELaAABC2gAAQtoAAELaAABC2gAAQtoAAELaAABC2gAAgtQAAILUAABC2gAAwtWAAQLXAAC
+C2IAAQtoAH4AAATuAAAAAAT0AAAIEgAABPoFAAAABQYAAAAABQwAAAUSAAAFGAUeAAAHBAYIAAAFJAAABtQAAAAABSoAAAUwAAAAAAU2AAAFeAYIBTwFfgAA
+BUIGCAAABUgAAAdGAAAAAAVOAAAF9gAAAAAF/AVUBVoAAAVgBWYAAAVsAAAAAAVyAAAFeAAAAAAFfgWEBZwGCAWKBaIAAAWQAAAAAAWWAAAFnAAAAAAFogAA
+BagAAAAABa4AAAW0AAAAAAW6AAAFwAAABcYFzAXSBdgAAAAABd4AAAgeAAAAAAXkAAAF6gAAAAAF8AAABfYAAAAABfwAAAYCBggAAAYOAAAGFAAABhoGIAAA
+BiYAAAAABiwAAAb4AAAGMgb+AAAGOAAAAAAGPgZEBkoAAAZQBlYAAAZcAAAAAAZiAAALQgAAAAALSAAABmgAAAAABv4AAAZuAAAGdAZ6AAAGgAAAAAAGhgAA
+BowAAAAABpIAAAaYAAAAAAaeAAAGpAAAAAAGqgawBrYAAAa8BsIAAAbIAAAAAAbOAAAG1AAAAAAG2gbgBuYAAAbsBvIAAAb4AAAAAAb+AAAHBAAAAAAHCgAA
+BxAAAAAABxYAAAccAAAAAAciBygHLgAABzQHOgdAB0YAAAAAB0wAAAdSAAAAAAdYAAAHXgAAAAAHZAAAB3YAAAAAB4IAAAdqAAAAAAdwAAAHdgAAB3wHggAA
+B4gHjgeUCJAAAAeIB44HlAiQAAAHiAeOB5QIkAAAB4gHjgeUCJAAAAeaCeAHoAemAAAHmgngB6AHpgAAB5oJ4AegB6YAAAesCcgHsge4AAAHrAnIB7IHuAAA
+B74ITgfEB8oAAAe+CE4HxAfKAAAH0AfWB9wH4gAAB9AH1gfcB+IAAAfoB+4H9Af6AAAH6AfuB/QH+gAAB+gH7gf0B/oAAAgACE4IBggMAAAIAAhOCAYIDAAA
+CBII9glWCBgAAAgeCCQIKggwAAAIHggkCCoIMAAAC64LtAu6C8AAAAuuC7QLugvAAAAINghOCDwIQgAACDYITgg8CEIAAAhICE4IVAhaAAAISAhOCFQIWgAA
+CEgITghUCFoAAAhgCGYIbAlcAAAIYAhmCGwJXAAACHIIxgh4CH4AAAiECVAIigiQAAAIhAlQCIoIkAAACJYInAiiCKgAAAiuCTgItAi6AAAIrgk4CLQIugAA
+CMAIxgjMCNIAAAjACMYIzAjSAAAI2AjeCOQI6gAACPAI9gj8CQIAAAjwCPYI/AkCAAAJCAnICQ4JFAAACQgJyAkOCRQAAAkICcgJDgkUAAAJGgkgCSYJLAAA
+CTIJOAk+CUQAAAkyCTgJPglEAAAJSglQCVYJXAAACUoJUAlWCVwAAAliCWgJbgl0AAAJYgloCW4JdAl6CYAJhgmMCZIJegmACYYJjAmSCXoJgAmGCYwJkgl6
+CYAJhgmMCZIJegmACYYJjAmSCXoJgAmGCYwJkgAACZgJngmkCaoAAAmYCZ4JpAmqAAALrgu0C7oLwAAACogAAAAAAAAAAAmwCeAJtgm8AAAJwgnICc4J1AAA
+CdoJ4AnmCewAAAnyCfgJ/goEAAAKCgoQChYKHAAACiIKKAouCjQAAAo6CkAKRgpMAAAKUgpYCl4KZAAACmoKcAp2CnwAAAqCAAAAAAAAAAAKiAAAAAAAAAAA
+Co4AAAqUCpoAAQKdAAAAAQKdBbAAAQJ+AtgAAQJ+BbAAAQKbAAAAAQKbBbAAAQKgAAAAAQKgAtgAAQKgBbAAAQJkBbAAAQI2BbAAAQLZAAAAAQK6BbAAAQLa
+AtgAAQEXAAAAAQEXBbAAAQI1BbAAAQNrBbAAAQJ4AAAAAQIoAtgAAQEJBbAAAQN+AAAAAQN+BbAAAQLaAAAAAQLaBbAAAQVuBbAAAQLBAtgAAQKGAAAAAQKG
+BbAAAQLBAAAAAQLBBbAAAQJ2AAAAAQJ2BbAAAQJgAAAAAQJgBbAAAQJjAAAAAQJjAtgAAQJjBbAAAQUcBbAAAQKYAAAAAQKYBbAAAQKMBbAAAQOMAAAAAQOW
+BbAAAQKCAAAAAQKCBbAAAQJnAAAAAQAUBbAAAQJnBbAAAQJlAAAAAQJlAtgAAQJlBbAAAQItAAAAAQItBDoAAQI/Ah0AAQIYAAAAAQI9BDoAAQS5BgAAAQJC
+AAAAAQJCAh0AAQJCBgIAAQIfAAAAAQI3BDoAAQI//dUAAQI0AAAAAQI0BDEAAQI0CGIAAQEAAAAAAQEFBDoAAQD+AAAAAQD+BYIAAQJY/dUAAQDwBYIAAQII
+AAAAAQIICGIAAQIfBgAAAQD5AAAAAQD5BDEAAQD5BgAAAQOCAAAAAQOCBDoAAQI2AAAAAQI2BDoAAQR9BDoAAQJIAAAAAQJIAh0AAQJIBDoAAQI/AAAAAQI/
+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
+# heebo-semibold.ttf
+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
+FAYnIiY1NDYzMhYVFAYC6yc2NicoNDSoJzU1Jyg0NKgoNTUoJzQ0/rUyIiUvLyUkMNovJCQwMCQkL9oyIiUvLyUkMAAAAQGL/s8DS/9FAAMAAEE1IRUBiwHA
+/s92dgABAaH9ygM2/0UAEgAAQSImNTQ2NjcjNSEVIx4CFRQGAmwnNRgbBKYBlaUFGxc0/coyIhskOTl2djk5JBskMAAAAQDBBUABewXnAAsAAEEiJjU0NjMy
+FhUUBgEeKDU1KCk0NAVAMSIlLzAkJC8AAAEAwQVAAXsF5wALAABBIiY1NDYzMhYVFAYBHig1NSgpNDQFQDEiJS8wJCQvAAADAg/9CwPV/10ACwAXACMAAEEi
+JjU0NjMyFhUUBhMiJjU0NjMyFhUUBiciJjU0NjMyFhUUBgJrJzU1JykzM+UnNTUnKDQ0rig1NSgnNDT+tTIiJS8vJSQw/lYxIiUwMCUjMNYwIiUwMiMjLwAB
+AOoCBQGjAq0ACwAAQSImNTQ2MzIWFRQGAUcoNTUoKDQ0AgUxIyQwMCQkMAAAAQDkBVMDBQXdAAMAAFM1IRXkAiEFU4qKAAABALIFQAFrBecACwAAQSImNTQ2
+MzIWFRQGAQ8oNTUnKTQ0BUAxIiUvMCQkLwAAAQGh/agDNv9FABYAAEEiJjU0Njc2NjUjNSEVIxQWFxYWFRQGAmwnNR8NBQamAZWlCAQNHjT9qDIiHy4pDjgX
+dnYVOQ8pLh8kMAABACIEqQFFBbcACwAAUyImNTQ2MzIWFRQGs0RNTURETk4EqU05O01NOzlNAAEAUASuAjMF3QADAABBIwEhAjPU/vEBIASuAS8A//8AUASu
+AjMF3QQGAOAAAAABAAAA4gBhAAYAVwAGAAEAAAAAAAAAAAAAAAAAAwABAAAAAAAfAGIAmQDHAOoBBgFDAWEBbgGPAbMBxwHuAgYCQQJpAqwC3gMpAz0DYgN8
+A6wDzQPmBAMETwSQBMUFBgU+BWEFtQXfBf0GCgYVBiAGPQZgBm0GswbeBxQHVgeYB70IAwgqCFMIbAiZCLkI5gkDCQ8JVwmiCc8J+gohCiwKNwpDCmMKbgp5
+CqQKsArDCs4K8wr/Cw4LGgslCzgLRAtfC5ALnAusC7gLyQvUC/QL/wwKDCQMLwxDDHkMhQyVDLMMvw0IDRQNRQ1vDXsNtA3ADcwN8A4ODhoOQg5ODmUOcA6l
+DrAOuw7KDtkO5Q8ZDyUPMQ89D0wPfQ+jD7YP3hACEB0QMRBIEHwQiBCUELAQ6RD7ESoRehGYEdESGBIsEokS0RLREtES9hMaEzATVhNkE3oTkBOcE6gTuBPX
+FBcULhRGFGkUjRSaFKkUshS7FMkU1xTlFPIVHhVKFYAVtRXIFdoV8BYWFiIWLhZEFlsWZxZzFosWpRa/Fs8W4hdnF8QYJxhaGGcYvRj9GTEZRhleGXIZihmi
+Gc4Z5hpRGmgajxrkGxEbURtoG44bxBvRG/EcCBwfHFUcbBx5HJActRzLHNoc4gAAAAEAAAADGZq+fN4qXw889QADCAAAAAAA4WxOHAAAAADhg8u2/Eb9Cwdi
+B8cAAAAGAAIAAAAAAAAFeQC8BVYADgURAI8FOgBhBTgAjwSEAI8EZgCPBXMAZwWsAI8CSQCgBHQALQUPAI8EUwCPBwEAjwWrAI8FhQBgBSEAjwWFAFwFCwCP
+BN0ASQTkACwFPQB8BTEADwcIACwFEQAjBOcABgTVAE4EUABSBIAAeQQvAEsEhABMBE0ATwLXACgEiwBOBHQAdAIXAHoCIACNAiAAfwIo/6sCKP+rBDUAeQIR
+AIgG9AB4BHYAdQSKAEsEgAB5BIgATALaAHkEHwBFAq0ACgR1AHMD/gATBewAIQQKABwD8QAKBAoATwWvACgHPAAoBzwAKATKACgEugAYBUgAfgVIAH4FSAB+
+BUgAfgRNADgETQA4BE0AOANeAA8DXgAPBGMAPARjADwE4ACQBOAAkAJ9AFYCff/PAn0AVgL/AEcC/wBHBPwAqwULAKsFCwCrAp4ANQKe/+kEFwBEBBcARARf
+AEcEXwBHBF8ARwRCAEgEQgBIBTIAqgU5AHQFOQB0AnQATgMVADwDFQA7BSUATQUlAE0E3AA8BOkAiATpAIgFMgCIBTIAiAUyAIgEfgApBJMAKQSTACkFIACq
+BSAAqgP1AC0D9QAtBrMAqwazAKsGswCrBrMAqwazAKsGswCrBRkACgUZAAoFGwA1AqQANQU8ADUE/AA8B0AAfgV7ADwGcgCQBhUARwWhAEgHBgCIBX8ALQcB
+AAoE+QBWBTwANQTXAEgEjwBmBI8AqQSPAE4EjwBKBI8ANwSPAHoEjwBvBI8AQwSPAGUEjwBbAf4AAAH+AAAAAPylAAD8RgGgABIDPgAmAjEAPAJCAIQB1QAh
+AikAfwH4ADQFvACJAiUAiAPsADcCTwCOAtIAiQOSABwE0wBTAxn//QNZAA4B7ABiAkIAhALPAFYFHwCPBicAZwOXAAICygB/AtAAKAKqADYCqgAeAjIAgAIy
+AAwB3AA4AxUAOAMeAG4DJQBEAckAZQHDADcD6wBTA+sAWwJ3AGwCagBUApIAWAFUAEwEWgA5ByoAUwUpAFEGRwBYB7EATwICAK4EjwBiBI8AXAc1AI0EdABH
+BHQAaAR0AIUEdACJBHQAkwUUAFoEdAC0BeQAYwAABQwAAAIPAAABDQAAARMAAAESAAACDwAAAY4AAAGOAAABiwAAAaEAAADBAAAAwQAAAg8AAADqAAAA5AAA
+ALIAAAGhAAAAIgAAAFACgwBQAAEAAAhi/KIAAAe2/Eb6OwdiAAEAAAAAAAAAAAAAAAAAAADiAAQEUwJYAAUAAAUzBM0AAACaBTMEzQAAAs0AZAKJAAAAAAAA
+AAAAAAAAgAAIA0AAAAoAAAAAAAAAAE5PTkUAwAAg+08IYvyiAAAIYgNeAAAAIAAAAAAEOgWwAAAAIAADAAAAAgAAAAMAAAAUAAMAAQAAABQABAIoAAAAUABA
+AAUAEAAvADkAQABaAGAAaQBqAHoAfgCgAKkAqwC3ALsA1wW8Bb8FwgXHBeoF9CAPIBQgGiAeICIgJiA6IKogrCEi+x37KPs2+zz7PvtB+0T7T///AAAAIAAw
+ADoAQQBbAGEAagBrAHsAoACpAKsAtwC7ANcFsAW+BcEFxwXQBfAgDiATIBggHCAiICYgOSCqIKwhIvsd+x/7Kfs4+z77QPtD+0b//wAAAFcAAP/AAAD/uv+8
+/70AAP/yABcADP/o//3/8PsfAAAAAPsXAAAAAOCF4JUAAAAA4H7gduCA4BvgGN+fBVwFWwAAAAAFHwAAAAAAAAABAFAAAABsAAAAdgAAAAAAAAB6AAAAAAAA
+AAAAAAAAAAAAcgB0AAAAdACoAAAAAACsALAAAAAAAAAAAAAAAAAAAAAAAKQAvgAAAMQAxgDIAAAAkQCdALsAogDDAM0AvwC8AKsArAChAMYAmQCnAJgAowCa
+AJsAygDIAMkAngC+AK8ApACwAMwAqgDhAK0AwgCuAMsAlwDcAM4A3QA9AEEARABGAEgASgBNAE8AUABSAFQAVgBZAFsAXABeAF8AYQBjAGQAZgBpAGoAbABu
+AHAAdgCEAHgAhQCVAJYAtQC2ALEAswC0ALIAvQBxAHIAcwB0AD4APwBAAEIARQBHAEkASwBOAFEAUwBVAFcAWgBgAGIAZQBnAGsAbQBvAHUAdwBMAEMAWABo
+AIYAAAASAN4AAwABBAkAAACYAAAAAwABBAkAAQAcAJgAAwABBAkAAgAOALQAAwABBAkAAwAyAMIAAwABBAkABAAcAJgAAwABBAkABQAaAPQAAwABBAkABgAc
+AQ4AAwABBAkACAAeASoAAwABBAkACQASAUgAAwABBAkACwAiAVoAAwABBAkADAAiAVoAAwABBAkADQEiAXwAAwABBAkADgA2Ap4AAwABBAkAEAAKAtQAAwAB
+BAkAEQAQAt4AAwABBAkAGQAKAtQAAwABBAkBAgAMAu4AAwABBAkBCAAQAt4AQwBvAHAAeQByAGkAZwBoAHQAIAAyADAAMQA0ACAAVABoAGUAIABIAGUAZQBi
+AG8AIABQAHIAbwBqAGUAYwB0ACAAQQB1AHQAaABvAHIAcwAgACgAaAB0AHQAcABzADoALwAvAGcAaQB0AGgAdQBiAC4AYwBvAG0ALwBPAGQAZQBkAEUAegBl
+AHIALwBoAGUAZQBiAG8AKQBIAGUAZQBiAG8AIABTAGUAbQBpAEIAbwBsAGQAUgBlAGcAdQBsAGEAcgAzAC4AMQAwADAAOwBOAE8ATgBFADsASABlAGUAYgBv
+AC0AUwBlAG0AaQBCAG8AbABkAFYAZQByAHMAaQBvAG4AIAAzAC4AMQAwADAASABlAGUAYgBvAC0AUwBlAG0AaQBCAG8AbABkAEUAegBlAHIAIABUAHkAcABl
+ACAASABvAHUAcwBlAE8AZABlAGQAIABFAHoAZQByAGUAegBlAHIAdAB5AHAAZQBoAG8AdQBzAGUALgBjAG8AbQBUAGgAaQBzACAARgBvAG4AdAAgAFMAbwBm
+AHQAdwBhAHIAZQAgAGkAcwAgAGwAaQBjAGUAbgBzAGUAZAAgAHUAbgBkAGUAcgAgAHQAaABlACAAUwBJAEwAIABPAHAAZQBuACAARgBvAG4AdAAgAEwAaQBj
+AGUAbgBzAGUALAAgAFYAZQByAHMAaQBvAG4AIAAxAC4AMQAuACAAVABoAGkAcwAgAGwAaQBjAGUAbgBzAGUAIABpAHMAIABhAHYAYQBpAGwAYQBiAGwAZQAg
+AHcAaQB0AGgAIABhACAARgBBAFEAIABhAHQAOgAgAGgAdAB0AHAAcwA6AC8ALwBzAGMAcgBpAHAAdABzAC4AcwBpAGwALgBvAHIAZwAvAE8ARgBMAGgAdAB0
+AHAAcwA6AC8ALwBzAGMAcgBpAHAAdABzAC4AcwBpAGwALgBvAHIAZwAvAE8ARgBMAEgAZQBlAGIAbwBTAGUAbQBpAEIAbwBsAGQAVwBlAGkAZwBoAHQAAwAA
+AAAAAP9qAGQAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAH//wAPAAEAAgAOAAAASAAAAIYAAgAJAAEAIwABACUAJgABACgANwABADgAPAACAD0AdwABAHgAeAAC
+AHkAhQABAMEAwQABAM4A3gADAA4ABQAYACAAIAAuADYAAgABADgAPAAAAAEABAABAtcAAgAGAAoAAQJpAAEE0wABAAQAAQJlAAEABAABAl0AAQACAAAADAAA
+ACIAAgADAM8A1wAAANoA2gAJAN4A3gAKAAEAAQDcAAAAAQAAAAoARgBwAANERkxUABRoZWJyACJsYXRuAC4ABAAAAAD//wACAAEAAgAEAAAAAP//AAEAAgAE
+AAAAAP//AAIAAAACAANrZXJuABRrZXJuABxtYXJrACIAAAACAAEAAAAAAAEAAQAAAAIAAgADAAQACgUmBVoQbgACAAgAAQAIAAEAXAAEAAAAKQCyAPABAgEU
+ATYBZAF2AZgBzgHsAhYCKAI6ApwCogLYAwoDKAOqA8gD0gPkA+oD+AQOBBQEHgQoBEIEbAR6BJQEmgSkBK4EtAS+BMwE1gTgBPIAAQApAAEAAgADAAUABgAI
+AAsADAAPABAAEQASABQAFQAWABcAGAAZABoAGwAcAB0AHwAgACIAKAArACwALwAxADMANAA1ADcAkQCnAKsArQCvALYAvAAPAA//5wAU/4MAFf/tABb/kgAX
+/9QAGf9LACv/6AAs//oAMf/tADL/9AAz/8gANP/bADcADgCe/7IAvP9lAAQAAf/tABT/4gAW/+UAGf+XAAQAFP/fAKz/4wCu//cAsP/6AAgAFAAUABYAFAAd
+//EAIP/3ACz/6wAy/+0AM//jADT/6AALAAH/PgAK/wsAFAAUABYABQAb/8gAHf/XACz/1QAv/+MAMv/oADP/5QCY/s4ABAABAAkAFP/xABgACQAZ//IACAAP
+/88AHf/jACv/8gAs/+IAMv/nADP/0wA0/7oAp/9bAA0AAQAVAA//vAAU/ywAFf/kABb/LQAX/5EAGf7yADL/8AAz/3oANP+oAJH/8QCm/lIAvP7rAAcAAf/n
+ABT/vgAW/+YAGP/cABn/1wAa/+cAmP+dAAoAAf9WAAr/JQAY/70AGv/aABv/9AAd//EALP/xADEAEAAzABEAmP58AAQAFP/bABb/4AAX/+oAGf/FAAQAAQAF
+ABT/2QAW/+sAGf+8ABgAAf+EAAr/KAAP/9kAE//uABQAEgAWABIAFwARABkAEgAb/3kAHf+cACv/qgAs/2kAL/+3ADD/qgAy/7YAM/+lADT/ywA1/6oAN/+9
+AJH/0wCY/vwAp/8gALf/VgC4/1sAAQAB/+gADQAB/5MAD//rABv/zQAd/88ALP/NAC//3gAy/+AAM//0AJj/KACn/4wArAAWAK4AFQCwABMADAAB/8EAFAAQ
+ABv/2wAd/90ALP/dAC//6QAy/+sAmP9hAKf/qQCsABEArgAQALAADgAHAA//2wAWABAAHf/jACz/5AAy/+kAM//UAKf/UwAgAAH/ZQAK/3cAD//eABP/7gAU
+ABMAFf+2ABYAFAAXABMAGAAHABkAFAAb/6sAHf+VACD/3gAr/8AALP+LAC//yQAw/50AMf/jADL/wQAz/+oANf/iADf/2gCY/w8AoP+rAKH/tQCn/3gArAAW
+AK4AFQCwABQAt/+WALj/xwC//9AABwABAA8AD//jAB3/6QAs/+kAMv/rADP/4gA0/+IAAgAz/+8AvP/YAAQAM//0ADX/7wA3/+8AvP/WAAEAvP/hAAMAM//x
+ALb/sAC8/+IABQAd//QArAAqAK4AHwCwADEAvAAcAAEAtv/NAAIAHf/qACz/8QACALb/lQC8/7QABgAx//sAM//vADX/5AA3/+4Atv+dALz/pwAKABv/8QAd
+//YAIAAYACz/7gAxADIAMwAZADQAGACY/2UAtgAIALwAEgADACz/5wAxABUAtgAfAAYAG//vAB3/8QAgAA8ALP/vAJj/bAC8AAgAAQCY/6YAAgAd/+oALP/a
+AAIAHf/uACz/7gABABT/0wACABT/qQAW/9kAAwAWABYAFwAeABkAGAACAAr/6gAV/+oAAgAK/+wAFf/sAAQAHf9vACkAAQAs/2wAMP8vAAgAAf9lABv/ugAd
+/68AK//qACz/qAAw/6cAMQAcADQADAACAAgAAQAIAAEAEAAEAAAAAwAaACAAJgABAAMAmACjALwAAQC8/uUAAQCj/xQAAQC8/9UABAAAAAEACAABAAwAFgAF
+AD4AhAACAAEAzgDeAAAAAgAGAAEAIwAAACUAJgAjACgANwAlAD0AdwA1AHkAhQBwAMEAwQB9ABEAAAtKAAELUAABC1AAAQtQAAELUAABC1AAAQtQAAELUAAB
+C1AAAQtQAAILOAACCzgAAQtQAAMLPgAEC0QAAgtKAAELUAB+AAAE7gAAAAAE9AAABfAAAAT6BfYAAAUAAAAAAAUGAAAFDAAABRIFGAAABkQGAgAABR4AAAUk
+AAAAAAUqAAAFMAAAAAAFNgAABXgGAgU8BX4AAAVCBgIAAAVIAAAGbgAAAAAFTgAABfAAAAAABfYFVAVaAAAFYAVmAAAFbAAAAAAFcgAABXgAAAAABX4FhAWW
+BgIFigWcAAAKagAAAAAFkAAABZYAAAAABZwAAAWiAAAAAAWoAAAFrgAAAAAFtAAABboAAAXABcYFzAXSAAAAAAXYAAAF3gAAAAAF5AAAClIAAAAABeoAAAXw
+AAAAAAX2AAAF/AYCAAAGCAAABg4AAAYUBhoAAAYgAAAAAAYmAAAG5gAABiwG7AAABjIAAAAABjgGPgZEAAAGSgZQAAAGVgAAAAAGXAAACyoAAAAACzAAAAZi
+AAAAAAZoAAAGbgAABnQGegAABoAAAAAABoYAAAaMAAAAAAaSAAAGmAAAAAAGngAABqQAAAAABqoGsAa2AAAGvAbCAAAKIgAAAAAGyAAABy4AAAAABzQGzgbU
+AAAG2gbgAAAG5gAAAAAG7AAABvIAAAAABvgAAAb+AAAAAAcEAAAHCgAAAAAHEAcWB+IAAAccByIHKAcuAAAAAAc0AAAHOgAAAAAHQAAAB0YAAAAAB0wAAAde
+AAAAAAdqAAAHUgAAAAAHWAAAB14AAAdkB2oAAAdwB6AHdgd8AAAHcAegB3YHfAAAB3AHoAd2B3wAAAdwB6AHdgd8AAAHggeIB44HlAAAB4IHiAeOB5QAAAeC
+B4gHjgeUAAAHmgegB6YHrAAAB5oHoAemB6wAAApwCCQHsge4AAAKcAgkB7IHuAAAB74JpAfEB8oAAAe+CaQHxAfKAAAH0AfWB9wK8gAAB9AH1gfcCvIAAAfQ
+B9YH3AryAAAH4ggkB+gH7gAAB+IIJAfoB+4AAAf0CAwH+ggAAAAIBggMCBIIGAAACAYIDAgSCBgAAAuWC5wLoguoAAALlgucC6ILqAAACB4IJAgqCDAAAAge
+CCQIKggwAAAINgg8CEIISAAACDYIPAhCCEgAAAg2CDwIQghIAAAITghUCFoIYAAACE4IVAhaCGAAAAhmCGwIcgmYAAAIeAh+CIQIigAACHgIfgiECIoAAAiQ
+CwQIlgicAAAIogioCK4ItAAACKIIqAiuCLQAAAi6CMAIxgjMAAAIugjACMYIzAAACNII2AjeCOQAAAjqCPAI9gj8AAAI6gjwCPYI/AAACYYJAgkICQ4AAAmG
+CQIJCAkOAAAJhgkCCQgJDgAACRQJGgkgCSYAAAksClgJMgk4AAAJLApYCTIJOAAACT4JRAlKCVAAAAk+CUQJSglQAAAJVglcCWIJaAAACVYJXAliCWgJdAlu
+CXQJegmACXQJbgl0CXoJgAl0CW4JdAl6CYAJdAluCXQJegmACXQJbgl0CXoJgAl0CW4JdAl6CYAAAAmGCYwJkgmYAAAJhgmMCZIJmAAAC5YLnAuiC6gAAApw
+AAAAAAAAAAAJngmkCaoJsAAAClIJtgm8C5AAAAnCCcgJzgnUAAAJ2gngCeYJ7AAACfIJ+An+CgQAAAoKChAKFgocAAAKIgooCi4KNAAACjoKQApGCkwAAApS
+ClgKXgpkAAAKagAAAAAAAAAACnAAAAAAAAAAAAp2AAAKfAqCAAECqwAAAAECrwWwAAECiALYAAECnQAAAAECnQWwAAECnAAAAAECnALYAAECnAWwAAECZAWw
+AAECMwAAAAECMwWwAAEC1wAAAAECugWwAAEC1gLYAAEBJQAAAAEBJQWwAAECOgWwAAEDZAWwAAECZgAAAAECKgLYAAEBEwWwAAEDgAAAAAEDgAWwAAEC1gAA
+AAEC1gWwAAEFcQWwAAECwwLYAAECkAWwAAECwwAAAAECwwWwAAEChgAAAAEChgWwAAECbgAAAAECbgWwAAECcgAAAAECcgLYAAECcgWwAAEFKQWwAAECnwAA
+AAECnwWwAAECmAAAAAECmAWwAAEDigWwAAECiAAAAAECiAWwAAECcwAAAAEAFAWwAAECcwWwAAECagAAAAECagLYAAECagWwAAECKAAAAAECKAQ6AAECQAId
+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
+// --- PATCHER GUI FONT END ---
+'@
+
+$PATCHER_GUI_XAML = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Claude Desktop Patcher" Width="940" Height="810" MinWidth="760" MinHeight="560"
+        WindowStartupLocation="Manual" Background="#F6F5F2"
+        FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" SnapsToDevicePixels="True">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Accent" Color="#B4532F"/>
+    <SolidColorBrush x:Key="Ink" Color="#1F1E1C"/>
+    <SolidColorBrush x:Key="Muted" Color="#66635D"/>
+    <SolidColorBrush x:Key="Line" Color="#E2DED5"/>
+    <FontFamily x:Key="Icons">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
+    <BooleanToVisibilityConverter x:Key="B2V"/>
+
+    <!-- Shown for keyboard navigation only -->
+    <Style x:Key="FocusRing">
+      <Setter Property="Control.Template">
+        <Setter.Value>
+          <ControlTemplate><Rectangle Margin="-3" RadiusX="11" RadiusY="11" Stroke="#1F1E1C" StrokeThickness="2"/></ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Card" TargetType="Border">
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="12"/>
+    </Style>
+    <Style x:Key="RowTitle" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="15"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="RowDesc" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="Margin" Value="0,3,0,0"/>
+    </Style>
+    <Style x:Key="FieldLabel" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="Margin" Value="0,0,0,4"/>
+    </Style>
+    <Style x:Key="IconText" TargetType="TextBlock">
+      <Setter Property="FontFamily" Value="{StaticResource Icons}"/>
+      <Setter Property="FontSize" Value="20"/>
+      <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+      <Setter Property="VerticalAlignment" Value="Top"/>
+      <Setter Property="Margin" Value="0,2,16,0"/>
+    </Style>
+
+    <!-- The switch: the face is shared by the plain switches and the big tiles. Both
+         read IsChecked from the CheckBox around it. -->
+    <ControlTemplate x:Key="SwitchFace" TargetType="Control">
+      <Border x:Name="Track" Width="44" Height="24" CornerRadius="12" Background="#8F8A80">
+        <Ellipse x:Name="Knob" Width="18" Height="18" Fill="White" HorizontalAlignment="Left" Margin="3,0,0,0"/>
+      </Border>
+      <ControlTemplate.Triggers>
+        <DataTrigger Binding="{Binding IsChecked, RelativeSource={RelativeSource AncestorType=CheckBox}}" Value="True">
+          <Setter TargetName="Track" Property="Background" Value="#B4532F"/>
+          <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+          <Setter TargetName="Knob" Property="Margin" Value="0,0,3,0"/>
+        </DataTrigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate>
+    <Style x:Key="Switch" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="VerticalAlignment" Value="Top"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Grid Background="Transparent"><Control Focusable="False" Template="{StaticResource SwitchFace}"/></Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- A big tile: the whole square is the switch -->
+    <Style x:Key="Tile" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="ToolTipService.InitialShowDelay" Value="500"/>
+      <Setter Property="ToolTipService.ShowDuration" Value="30000"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Border x:Name="Bd" Background="White" BorderBrush="#E2DED5" BorderThickness="2" CornerRadius="12" Padding="12,12,12,16">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#B5AFA3"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#B4532F"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Background" Value="#FAF8F4"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.55"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- The picture in a tile shows how Claude looks with the option off, or on -->
+    <Style x:Key="Pic" TargetType="Border">
+      <Setter Property="Height" Value="116"/>
+      <Setter Property="CornerRadius" Value="7"/>
+      <Setter Property="Padding" Value="12,10"/>
+      <Setter Property="Margin" Value="0,0,0,14"/>
+      <Setter Property="FlowDirection" Value="LeftToRight"/>
+      <Setter Property="Background" Value="#EFECE5"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsChecked, RelativeSource={RelativeSource AncestorType=CheckBox}}" Value="True">
+          <Setter Property="Background" Value="#F8E6DC"/>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="WhenOff" TargetType="FrameworkElement">
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsChecked, RelativeSource={RelativeSource AncestorType=CheckBox}}" Value="True">
+          <Setter Property="Visibility" Value="Collapsed"/>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="WhenOn" TargetType="FrameworkElement">
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Visibility" Value="Collapsed"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsChecked, RelativeSource={RelativeSource AncestorType=CheckBox}}" Value="True">
+          <Setter Property="Visibility" Value="Visible"/>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="PicText" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="PicIcon" TargetType="TextBlock">
+      <Setter Property="FontFamily" Value="{StaticResource Icons}"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Margin" Value="0,0,9,0"/>
+    </Style>
+    <Style x:Key="PicRow" TargetType="StackPanel">
+      <Setter Property="Orientation" Value="Horizontal"/>
+      <Setter Property="Margin" Value="0,4,0,4"/>
+    </Style>
+
+    <Style x:Key="Btn" TargetType="Button">
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="BorderBrush" Value="#CFCABF"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="16,8"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#F3F1EC"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Background" Value="#E9E6DF"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="QuietBtn" TargetType="Button" BasedOn="{StaticResource Btn}">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="Padding" Value="12,8"/>
+    </Style>
+    <Style x:Key="SmallBtn" TargetType="Button" BasedOn="{StaticResource Btn}">
+      <Setter Property="Padding" Value="10,4"/>
+      <Setter Property="FontSize" Value="12"/>
+    </Style>
+    <Style x:Key="PrimaryBtn" TargetType="Button">
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="Padding" Value="32,9"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd" Background="#B4532F" CornerRadius="8" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#9C4526"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="Background" Value="#83391F"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Seg" TargetType="RadioButton">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Bd" CornerRadius="6" Padding="12,4" Background="Transparent" BorderThickness="1" BorderBrush="Transparent">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#1F1E1C"/></Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="White"/>
+                <Setter TargetName="Bd" Property="BorderBrush" Value="#DDD8CE"/>
+                <Setter Property="Foreground" Value="#1F1E1C"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- The header of "more options": opens and closes the rows under it -->
+    <Style x:Key="MoreHeader" TargetType="ToggleButton">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border x:Name="Bd" Background="Transparent" CornerRadius="11" Padding="18,13">
+              <DockPanel>
+                <TextBlock x:Name="Chevron" DockPanel.Dock="Right" Text="&#xE70D;" FontFamily="{StaticResource Icons}" FontSize="14"
+                           Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="16,0,0,0"/>
+                <ContentPresenter/>
+              </DockPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#FAF8F4"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="Chevron" Property="Text" Value="&#xE70E;"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="ComboArrow" TargetType="ToggleButton">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="ClickMode" Value="Press"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Border x:Name="Bd" Background="White" BorderBrush="#CFCABF" BorderThickness="1" CornerRadius="7">
+              <TextBlock Text="&#xE70D;" FontFamily="{StaticResource Icons}" FontSize="11" Foreground="{StaticResource Muted}"
+                         HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,11,0"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#8F8A80"/></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#B4532F"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="Height" Value="34"/>
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBox">
+            <Grid>
+              <ToggleButton Style="{StaticResource ComboArrow}" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"/>
+              <ContentPresenter x:Name="Shown" IsHitTestVisible="False" Margin="12,0,32,0" VerticalAlignment="Center"
+                                Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
+              <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Margin="10,2,32,2" VerticalContentAlignment="Center"
+                       BorderThickness="0" Background="Transparent" Foreground="{TemplateBinding Foreground}" IsReadOnly="{TemplateBinding IsReadOnly}"/>
+              <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False"
+                     IsOpen="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}}">
+                <Border Background="White" BorderBrush="#CFCABF" BorderThickness="1" CornerRadius="7" Padding="4" Margin="0,4,0,0"
+                        MinWidth="{TemplateBinding ActualWidth}" MaxHeight="280">
+                  <ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
+                </Border>
+              </Popup>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsEditable" Value="True">
+                <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>
+                <Setter TargetName="Shown" Property="Visibility" Value="Collapsed"/>
+                <Setter Property="IsTabStop" Value="False"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Padding" Value="10,6"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBoxItem">
+            <Border x:Name="Bd" CornerRadius="5" Padding="{TemplateBinding Padding}" Background="Transparent"><ContentPresenter/></Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Bd" Property="Background" Value="#F3EFE7"/></Trigger>
+              <Trigger Property="IsSelected" Value="True"><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="ScrollPage" TargetType="RepeatButton">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Template">
+        <Setter.Value><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ScrollBar">
+      <Style.Triggers>
+        <Trigger Property="Orientation" Value="Vertical">
+          <Setter Property="Width" Value="12"/>
+          <Setter Property="MinWidth" Value="12"/>
+          <Setter Property="Template">
+            <Setter.Value>
+              <ControlTemplate TargetType="ScrollBar">
+                <Grid Background="Transparent">
+                  <Track x:Name="PART_Track" IsDirectionReversed="True">
+                    <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource ScrollPage}" Command="ScrollBar.PageUpCommand"/></Track.DecreaseRepeatButton>
+                    <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource ScrollPage}" Command="ScrollBar.PageDownCommand"/></Track.IncreaseRepeatButton>
+                    <Track.Thumb>
+                      <Thumb>
+                        <Thumb.Template>
+                          <ControlTemplate TargetType="Thumb">
+                            <Grid Background="Transparent"><Border x:Name="Bar" Background="#B5AFA3" CornerRadius="3" Margin="3,2"/></Grid>
+                            <ControlTemplate.Triggers>
+                              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bar" Property="Background" Value="#8F8A80"/></Trigger>
+                            </ControlTemplate.Triggers>
+                          </ControlTemplate>
+                        </Thumb.Template>
+                      </Thumb>
+                    </Track.Thumb>
+                  </Track>
+                </Grid>
+              </ControlTemplate>
+            </Setter.Value>
+          </Setter>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+  </Window.Resources>
+
+  <Grid x:Name="Root" Background="#F6F5F2">
+    <Grid Margin="24,18,24,20">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+
+      <!-- Header: what this is, and whether it is on -->
+      <Grid Margin="0,0,0,18">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel>
+          <TextBlock x:Name="TitleText" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource Ink}"/>
+          <WrapPanel Margin="0,5,0,0">
+            <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="#B5B1A8" VerticalAlignment="Center" Margin="0,1,8,0"/>
+            <TextBlock x:Name="StatusBadgeText" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0" Visibility="Collapsed"/>
+            <TextBlock x:Name="StatusClaude" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+          </WrapPanel>
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+          <Border x:Name="PreviewBadge" Visibility="Collapsed" Background="#FFF4DB" CornerRadius="6" Padding="10,4" Margin="0,0,12,0" VerticalAlignment="Center">
+            <TextBlock x:Name="PreviewText" Foreground="#8A5A00" FontSize="12"/>
+          </Border>
+          <Border Background="#E9E5DC" CornerRadius="8" Padding="3">
+            <StackPanel Orientation="Horizontal">
+              <RadioButton x:Name="LangEn" GroupName="lang" Style="{StaticResource Seg}"/>
+              <RadioButton x:Name="LangHe" GroupName="lang" Style="{StaticResource Seg}"/>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Grid>
+
+      <!-- Settings (the log takes this place when it is open) -->
+      <ScrollViewer x:Name="SettingsView" Grid.Row="1" Margin="-5,0" VerticalScrollBarVisibility="Auto" Focusable="False">
+        <StackPanel x:Name="SettingsPanel" IsEnabled="False" Margin="5,0,5,5">
+          <TextBlock x:Name="SectionText" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource Ink}"/>
+          <TextBlock x:Name="SettingsHint" Style="{StaticResource RowDesc}" Margin="0,3,0,14"/>
+
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- 1: text direction -->
+            <CheckBox x:Name="RtlSwitch" Style="{StaticResource Tile}">
+              <StackPanel>
+                <Border Style="{StaticResource Pic}">
+                  <Border Background="White" CornerRadius="6" Padding="11,9" VerticalAlignment="Center">
+                    <Grid>
+                      <Border Style="{StaticResource WhenOff}">
+                        <TextBlock x:Name="PicRtlOff" Style="{StaticResource PicText}" LineHeight="20"/>
+                      </Border>
+                      <Border Style="{StaticResource WhenOn}">
+                        <TextBlock x:Name="PicRtlOn" Style="{StaticResource PicText}" LineHeight="20" FlowDirection="RightToLeft"/>
+                      </Border>
+                    </Grid>
+                  </Border>
+                </Border>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <TextBlock x:Name="RtlTitle" Style="{StaticResource RowTitle}" Margin="0,0,10,0"/>
+                  <Control Grid.Column="1" Focusable="False" VerticalAlignment="Top" Template="{StaticResource SwitchFace}"/>
+                </Grid>
+                <TextBlock x:Name="RtlShort" Style="{StaticResource RowDesc}" Margin="0,6,0,0"/>
+              </StackPanel>
+            </CheckBox>
+
+            <!-- 2: Hebrew interface -->
+            <CheckBox x:Name="HeUiSwitch" Grid.Column="2" Style="{StaticResource Tile}">
+              <StackPanel>
+                <Border Style="{StaticResource Pic}">
+                  <Grid>
+                    <StackPanel Style="{StaticResource WhenOff}">
+                      <StackPanel Style="{StaticResource PicRow}"><TextBlock Style="{StaticResource PicIcon}" Text="&#xE710;"/><TextBlock Style="{StaticResource PicText}" Text="New chat"/></StackPanel>
+                      <StackPanel Style="{StaticResource PicRow}"><TextBlock Style="{StaticResource PicIcon}" Text="&#xE8B7;"/><TextBlock Style="{StaticResource PicText}" Text="Projects"/></StackPanel>
+                      <StackPanel Style="{StaticResource PicRow}"><TextBlock Style="{StaticResource PicIcon}" Text="&#xE713;"/><TextBlock Style="{StaticResource PicText}" Text="Settings"/></StackPanel>
+                    </StackPanel>
+                    <StackPanel Style="{StaticResource WhenOn}" FlowDirection="RightToLeft">
+                      <StackPanel Style="{StaticResource PicRow}"><TextBlock Style="{StaticResource PicIcon}" Text="&#xE710;"/><TextBlock x:Name="PicUi1" Style="{StaticResource PicText}"/></StackPanel>
+                      <StackPanel Style="{StaticResource PicRow}"><TextBlock Style="{StaticResource PicIcon}" Text="&#xE8B7;"/><TextBlock x:Name="PicUi2" Style="{StaticResource PicText}"/></StackPanel>
+                      <StackPanel Style="{StaticResource PicRow}"><TextBlock Style="{StaticResource PicIcon}" Text="&#xE713;"/><TextBlock x:Name="PicUi3" Style="{StaticResource PicText}"/></StackPanel>
+                    </StackPanel>
+                  </Grid>
+                </Border>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <TextBlock x:Name="HeUiTitle" Style="{StaticResource RowTitle}" Margin="0,0,10,0"/>
+                  <Control Grid.Column="1" Focusable="False" VerticalAlignment="Top" Template="{StaticResource SwitchFace}"/>
+                </Grid>
+                <TextBlock x:Name="HeUiShort" Style="{StaticResource RowDesc}" Margin="0,6,0,0"/>
+              </StackPanel>
+            </CheckBox>
+
+            <!-- 3: Claude Code in Hebrew -->
+            <CheckBox x:Name="CcSwitch" Grid.Column="4" Style="{StaticResource Tile}">
+              <StackPanel>
+                <Border Style="{StaticResource Pic}">
+                  <StackPanel VerticalAlignment="Center">
+                    <Border Background="White" CornerRadius="6" Padding="10,5" HorizontalAlignment="Right">
+                      <TextBlock x:Name="PicCcAsk" Style="{StaticResource PicText}" FlowDirection="RightToLeft"/>
+                    </Border>
+                    <Grid Margin="0,10,0,0">
+                      <StackPanel Orientation="Horizontal" Style="{StaticResource WhenOff}">
+                        <TextBlock Style="{StaticResource PicIcon}" Text="&#xE943;"/><TextBlock Style="{StaticResource PicText}" Text="Let me check the file."/>
+                      </StackPanel>
+                      <StackPanel Orientation="Horizontal" Style="{StaticResource WhenOn}" FlowDirection="RightToLeft">
+                        <TextBlock Style="{StaticResource PicIcon}" Text="&#xE943;"/><TextBlock x:Name="PicCcReply" Style="{StaticResource PicText}"/>
+                      </StackPanel>
+                    </Grid>
+                  </StackPanel>
+                </Border>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <TextBlock x:Name="CcTitle" Style="{StaticResource RowTitle}" Margin="0,0,10,0"/>
+                  <Control Grid.Column="1" Focusable="False" VerticalAlignment="Top" Template="{StaticResource SwitchFace}"/>
+                </Grid>
+                <TextBlock x:Name="CcShort" Style="{StaticResource RowDesc}" Margin="0,6,0,0"/>
+              </StackPanel>
+            </CheckBox>
+          </Grid>
+
+          <!-- Hebrew interface + left-to-right layout: says what to expect, next to the tiles -->
+          <Border x:Name="LayoutNote" Background="#FFF4DB" CornerRadius="8" Padding="14,10" Margin="0,14,0,0" Visibility="Collapsed">
+            <DockPanel>
+              <TextBlock Style="{StaticResource PicIcon}" Text="&#xE7BA;" FontSize="16" Foreground="#8A5A00" VerticalAlignment="Top" Margin="0,2,12,0"/>
+              <TextBlock x:Name="LayoutNoteText" Foreground="#6E4800" TextWrapping="Wrap"/>
+            </DockPanel>
+          </Border>
+
+          <!-- 4: everything else, closed until asked for -->
+          <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+            <StackPanel>
+              <ToggleButton x:Name="MoreToggle" Style="{StaticResource MoreHeader}">
+                <StackPanel>
+                  <TextBlock x:Name="MoreTitle" Style="{StaticResource RowTitle}"/>
+                  <TextBlock x:Name="MoreSummary" Style="{StaticResource RowDesc}"/>
+                </StackPanel>
+              </ToggleButton>
+              <StackPanel x:Name="MorePanel" Margin="18,4,18,18" Visibility="{Binding IsChecked, ElementName=MoreToggle, Converter={StaticResource B2V}}">
+
+                <!-- Built-in browser -->
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <TextBlock Style="{StaticResource IconText}" Text="&#xE774;"/>
+                  <StackPanel Grid.Column="1" Margin="0,0,20,0">
+                    <TextBlock x:Name="FpTitle" Style="{StaticResource RowTitle}"/>
+                    <TextBlock x:Name="FpDesc" Style="{StaticResource RowDesc}"/>
+                  </StackPanel>
+                  <CheckBox x:Name="FpSwitch" Grid.Column="2" Style="{StaticResource Switch}"/>
+                </Grid>
+
+                <!-- Custom font -->
+                <Grid x:Name="FontRow" Margin="0,22,0,0">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <TextBlock Style="{StaticResource IconText}" Text="&#xE8D2;"/>
+                  <StackPanel Grid.Column="1" Margin="0,0,20,0">
+                    <TextBlock x:Name="FontTitle" Style="{StaticResource RowTitle}"/>
+                    <TextBlock x:Name="FontDesc" Style="{StaticResource RowDesc}"/>
+                    <Grid x:Name="FontPanel" Margin="0,10,0,0" Visibility="Collapsed">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="8*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="9*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="13*"/></Grid.ColumnDefinitions>
+                      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                      <TextBlock x:Name="FontNameLabel" Style="{StaticResource FieldLabel}"/>
+                      <TextBlock x:Name="FontScopeLabel" Grid.Column="2" Style="{StaticResource FieldLabel}"/>
+                      <TextBlock x:Name="FontPlacementLabel" Grid.Column="4" Style="{StaticResource FieldLabel}"/>
+                      <ComboBox x:Name="FontCombo" Grid.Row="1" IsEditable="True" IsTextSearchEnabled="True" FlowDirection="LeftToRight">
+                        <ComboBox.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></ComboBox.ItemsPanel>
+                      </ComboBox>
+                      <ComboBox x:Name="FontScopeCombo" Grid.Row="1" Grid.Column="2"/>
+                      <ComboBox x:Name="FontPlacementCombo" Grid.Row="1" Grid.Column="4"/>
+                      <TextBlock x:Name="FontMsg" Grid.Row="2" Grid.ColumnSpan="5" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
+                      <TextBlock x:Name="FontPlacementTip" Grid.Row="3" Grid.ColumnSpan="5" FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
+                    </Grid>
+                  </StackPanel>
+                  <CheckBox x:Name="FontSwitch" Grid.Column="2" Style="{StaticResource Switch}"/>
+                </Grid>
+
+                <!-- Window layout -->
+                <Grid x:Name="LocaleRow" Margin="0,22,0,0">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <TextBlock Style="{StaticResource IconText}" Text="&#xE90C;"/>
+                  <StackPanel Grid.Column="1" Margin="0,0,20,0">
+                    <TextBlock x:Name="LocaleTitle" Style="{StaticResource RowTitle}"/>
+                    <TextBlock x:Name="LocaleDesc" Style="{StaticResource RowDesc}"/>
+                    <StackPanel x:Name="LocalePanel" Margin="0,10,0,0" Visibility="Collapsed">
+                      <TextBlock x:Name="LocaleLabel" Style="{StaticResource FieldLabel}"/>
+                      <ComboBox x:Name="LocaleCombo" Width="320" HorizontalAlignment="Left"/>
+                      <TextBlock x:Name="HeUiTip" FontSize="12" Foreground="#8A5A00" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed"/>
+                    </StackPanel>
+                  </StackPanel>
+                  <CheckBox x:Name="LocaleSwitch" Grid.Column="2" Style="{StaticResource Switch}"/>
+                </Grid>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- Log -->
+      <Border x:Name="LogView" Grid.Row="1" Style="{StaticResource Card}" Visibility="Collapsed">
+        <Grid>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <Grid Margin="18,12,12,10">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="LogTitle" Style="{StaticResource RowTitle}" VerticalAlignment="Center"/>
+            <Button x:Name="CopyBtn" Grid.Column="1" Style="{StaticResource SmallBtn}"/>
+            <Button x:Name="OpenLogBtn" Grid.Column="2" Style="{StaticResource SmallBtn}" Margin="6,0,0,0"/>
+          </Grid>
+          <Border Grid.Row="1" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0">
+            <Grid>
+              <RichTextBox x:Name="LogBox" FlowDirection="LeftToRight" IsReadOnly="True" IsReadOnlyCaretVisible="False"
+                           BorderThickness="0" Background="Transparent" VerticalScrollBarVisibility="Auto"
+                           FontFamily="Cascadia Mono, Consolas" FontSize="12" Padding="4,6,4,6"/>
+              <TextBlock x:Name="LogEmpty" Margin="20,16,20,16" TextWrapping="Wrap" Foreground="{StaticResource Muted}" IsHitTestVisible="False"/>
+            </Grid>
+          </Border>
+        </Grid>
+      </Border>
+
+      <!-- Actions -->
+      <Border Grid.Row="2" Style="{StaticResource Card}" Margin="0,14,0,0" Padding="18,16,18,14">
+        <StackPanel>
+          <DockPanel LastChildFill="False">
+            <Button x:Name="ApplyBtn" Style="{StaticResource PrimaryBtn}" IsEnabled="False">
+              <StackPanel>
+                <TextBlock x:Name="ApplyText" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                <TextBlock x:Name="ApplyNote" FontSize="12" HorizontalAlignment="Center"/>
+              </StackPanel>
+            </Button>
+            <Button x:Name="LogBtn" DockPanel.Dock="Right" Style="{StaticResource QuietBtn}" VerticalAlignment="Center"/>
+            <Button x:Name="RemoveBtn" DockPanel.Dock="Right" Style="{StaticResource QuietBtn}" IsEnabled="False" VerticalAlignment="Center"/>
+          </DockPanel>
+          <ProgressBar x:Name="Progress" Height="4" Margin="0,12,0,0" Visibility="Collapsed" IsIndeterminate="True"
+                       Foreground="#B4532F" Background="#EFEDE8" BorderThickness="0" Minimum="0" Maximum="100"/>
+          <Border x:Name="HintBox" Margin="0,10,0,0" CornerRadius="8" Background="Transparent">
+            <TextBlock x:Name="HintText" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
+          </Border>
+          <Border Height="1" Background="{StaticResource Line}" Margin="0,14,0,14"/>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <CheckBox x:Name="AutoSwitch" Style="{StaticResource Switch}" VerticalAlignment="Center" IsEnabled="False"/>
+            <StackPanel Grid.Column="1" Margin="14,0,16,0" VerticalAlignment="Center">
+              <TextBlock x:Name="AutoTitle" FontWeight="SemiBold" Foreground="{StaticResource Ink}" TextWrapping="Wrap"/>
+              <TextBlock x:Name="AutoDesc" FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+            </StackPanel>
+            <Button x:Name="ShortcutBtn" Grid.Column="2" Style="{StaticResource Btn}" IsEnabled="False" Visibility="Collapsed" VerticalAlignment="Center">
+              <StackPanel>
+                <TextBlock x:Name="ShortcutText" HorizontalAlignment="Center"/>
+                <TextBlock x:Name="ShortcutNote" FontSize="12" Foreground="{StaticResource Muted}" HorizontalAlignment="Center"/>
+              </StackPanel>
+            </Button>
+          </Grid>
+        </StackPanel>
+      </Border>
+    </Grid>
+  </Grid>
+</Window>
+'@
+
+# Runs on the window's own STA thread, in its own runspace: it sees only $sync.
+# Commands go to this (main) thread through $sync.Cmd; log lines, state snapshots
+# and questions come back through $sync.Log, $sync.State and $sync.Question.
+$PatcherGuiScript = {
+    param($sync)
+    $ErrorActionPreference = 'Stop'
+    try {
+        Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Drawing, System.Windows.Forms
+        $win = [System.Windows.Markup.XamlReader]::Parse($sync.Xaml)
+        $ui = @{}
+        foreach ($m in [regex]::Matches($sync.Xaml, 'x:Name="([A-Za-z0-9]+)"')) { $ui[$m.Groups[1].Value] = $win.FindName($m.Groups[1].Value) }
+        if ($sync.FontDir) {
+            try {
+                $win.FontFamily = New-Object System.Windows.Media.FontFamily ((New-Object Uri ($sync.FontDir + '\')), './#Heebo, Segoe UI')
+            } catch { $sync.GuiErrors.Enqueue("[window] font: $($_.Exception.Message)") }
+        }
+        $st = @{
+            Updating = $false; Version = -1; Lang = $sync.Lang; S = $null; Busy = $false; Result = $null
+            Para = $null; Blank = $true; Text = (New-Object System.Text.StringBuilder)
+            Raw = (New-Object System.Collections.ArrayList)
+            Question = $null; FontWant = $false; Step = ''; Reveal = ''; RevealNext = ''; CopiedAt = [DateTime]::MinValue
+            LoadedAt = $null; SnapStage = 0; SnapAt = $null
+        }
+        $bc = New-Object System.Windows.Media.BrushConverter
+        $logColors = @{ info = '#24292F'; head = '#0B4F8A'; ok = '#1A7F37'; warn = '#9A6700'; err = '#CF222E'; step = '#6639BA'; muted = '#6E7781' }
+        $texts = @{
+            TitleText = 'appTitle'; PreviewText = 'preview'; SectionText = 'sectionSettings'; SettingsHint = 'settingsHint'
+            RtlTitle = 'rtlTitle'; RtlShort = 'rtlShort'; FontTitle = 'fontTitle'; FontDesc = 'fontDesc'; MoreTitle = 'moreTitle'
+            PicRtlOff = 'picRtl'; PicRtlOn = 'picRtl'; PicUi1 = 'picUiA'; PicUi2 = 'picUiB'; PicUi3 = 'picUiC'; PicCcAsk = 'picCcAsk'; PicCcReply = 'picCcReply'
+            FontNameLabel = 'fontName'; FontScopeLabel = 'fontScope'; FontPlacementLabel = 'fontPlacement'; LocaleTitle = 'localeTitle'; LocaleDesc = 'localeDesc'; LocaleLabel = 'localeLabel'
+            HeUiTitle = 'heUiTitle'; HeUiShort = 'heUiShort'; HeUiTip = 'heUiTip'; LayoutNoteText = 'layoutNote'; FpTitle = 'fpTitle'; FpDesc = 'fpDesc'
+            CcTitle = 'ccTitle'; CcShort = 'ccShort'; AutoTitle = 'autoTitle'; ApplyText = 'apply'; ApplyNote = 'applyNote'
+            ShortcutText = 'shortcut'; ShortcutNote = 'shortcutNote'
+            LogTitle = 'logTitle'; LogEmpty = 'logEmpty'
+        }
+        # The tiles show one short line; the full explanation is their tooltip.
+        $tips = @{ RtlSwitch = 'rtlDesc'; HeUiSwitch = 'heUiDesc'; CcSwitch = 'ccDesc'; ShortcutBtn = 'shortcutTip' }
+        # What a screen reader calls the controls that have no text of their own.
+        $names = @{
+            RtlSwitch = 'rtlTitle'; HeUiSwitch = 'heUiTitle'; CcSwitch = 'ccTitle'; LocaleSwitch = 'localeTitle'; FpSwitch = 'fpTitle'
+            FontSwitch = 'fontTitle'; AutoSwitch = 'autoTitle'; LocaleCombo = 'localeLabel'; FontCombo = 'fontName'
+            FontScopeCombo = 'fontScope'; FontPlacementCombo = 'fontPlacement'; ApplyBtn = 'apply'; ShortcutBtn = 'shortcut'; MoreToggle = 'moreTitle'
+        }
+
+        function Br([string]$hex) { return $bc.ConvertFromString($hex) }
+        function T([string]$key) {
+            foreach ($lang in @($st.Lang, 'en')) {
+                $p = $sync.Strings.$lang.PSObject.Properties[$key]
+                if ($p) { return [string]$p.Value }
+            }
+            return $key
+        }
+        function Send-Set($h) { $h.Cmd = 'set'; $st.Result = $null; $sync.Cmd.Enqueue($h) }
+        function Select-Tag($combo, $tag) {
+            foreach ($it in $combo.Items) { if ("$($it.Tag)" -eq "$tag") { $combo.SelectedItem = $it; return } }
+        }
+        function Set-ComboItems($combo, $pairs) {
+            $old = $st.Updating; $st.Updating = $true
+            try {
+                $sel = if ($combo.SelectedItem) { $combo.SelectedItem.Tag } else { $null }
+                $combo.Items.Clear()
+                foreach ($p in $pairs) {
+                    $ci = New-Object System.Windows.Controls.ComboBoxItem
+                    $ci.Tag = $p[0]; $ci.Content = (T $p[1])
+                    [void]$combo.Items.Add($ci)
+                }
+                if ($null -ne $sel) { Select-Tag $combo $sel }
+            } finally { $st.Updating = $old }
+        }
+        function Ask-YesNo([string]$text, [string]$icon = 'Question') {
+            $opt = [System.Windows.MessageBoxOptions]::None
+            if ($st.Lang -eq 'he') { $opt = [System.Windows.MessageBoxOptions]'RtlReading, RightAlign' }
+            $r = [System.Windows.MessageBox]::Show($win, $text, (T 'confirmTitle'), [System.Windows.MessageBoxButton]::YesNo,
+                [System.Windows.MessageBoxImage]$icon, [System.Windows.MessageBoxResult]::Yes, $opt)
+            return ($r -eq [System.Windows.MessageBoxResult]::Yes)
+        }
+        function Show-Info([string]$text) {
+            $opt = [System.Windows.MessageBoxOptions]::None
+            if ($st.Lang -eq 'he') { $opt = [System.Windows.MessageBoxOptions]'RtlReading, RightAlign' }
+            [void][System.Windows.MessageBox]::Show($win, $text, (T 'confirmTitle'), [System.Windows.MessageBoxButton]::OK,
+                [System.Windows.MessageBoxImage]::Information, [System.Windows.MessageBoxResult]::OK, $opt)
+        }
+
+        function Test-FontInstalled([string]$name) {
+            foreach ($f in $sync.Fonts) { if ($f -ieq $name -or $f -like "$name *") { return $true } }
+            return $false
+        }
+        function Update-FontMsg {
+            $name = "$($ui.FontCombo.Text)".Trim()
+            $msg = ''; $color = '#6B6963'
+            if ($ui.FontSwitch.IsChecked) {
+                if (-not $name) { $msg = T 'fontEmpty' }
+                elseif ($name -notmatch $sync.FontNameRe) { $msg = T 'fontInvalid'; $color = '#B42318' }
+                elseif (-not (Test-FontInstalled $name)) { $msg = T 'fontNotInstalled'; $color = '#8A5A00' }
+            }
+            $ui.FontMsg.Text = $msg
+            $ui.FontMsg.Foreground = Br $color
+            $ui.FontMsg.Visibility = if ($msg) { 'Visible' } else { 'Collapsed' }
+            # 'settings': say where in Claude to switch it on, with the font's own name.
+            $settingsMode = $ui.FontPlacementCombo.SelectedItem -and "$($ui.FontPlacementCombo.SelectedItem.Tag)" -eq 'settings'
+            $shown = if ($name) { $name } else { 'Heebo' }
+            $ui.FontPlacementTip.Text = (T 'placeSettingsTip') -f $shown
+            $ui.FontPlacementTip.Visibility = if ($settingsMode) { 'Visible' } else { 'Collapsed' }
+        }
+        # Saves the font once the name is valid; the main thread validates it again.
+        function Save-FontChoice {
+            Update-FontMsg
+            if (-not $ui.FontSwitch.IsChecked) { return }
+            $name = "$($ui.FontCombo.Text)".Trim()
+            if (-not $name -or $name -notmatch $sync.FontNameRe) { return }
+            $scope = if ($ui.FontScopeCombo.SelectedItem) { "$($ui.FontScopeCombo.SelectedItem.Tag)" } else { 'arabic' }
+            $place = if ($ui.FontPlacementCombo.SelectedItem) { "$($ui.FontPlacementCombo.SelectedItem.Tag)" } else { 'everywhere' }
+            if ($st.S -and $st.S.FontName -ceq $name -and $st.S.FontScope -eq $scope -and $st.S.FontPlacement -eq $place) { return }
+            Send-Set @{ Key = 'font'; Name = $name; Scope = $scope; Placement = $place }
+        }
+
+        function Update-Hint {
+            $txt = T 'hintIdle'; $col = '#6B6963'
+            if ($st.Busy) {
+                $txt = if ($sync.Auto -and -not $st.AutoDone) { T 'busyAuto' } else { T 'busy' }
+                if ($st.Step) { $txt = $txt + "`n" + $st.Step }
+            }
+            elseif ($st.Result) {
+                if (-not $st.Result.Ok) { $txt = T 'failed'; $col = '#B42318' }
+                else {
+                    $col = '#1A7F37'
+                    $txt = switch ($st.Result.Cmd) { 'apply' { T 'doneApply' } 'remove' { T 'doneRemove' } 'auto' { T 'doneAuto' } default { T 'doneOther' } }
+                }
+            }
+            elseif ($st.S -and $st.S.Changed) { $txt = T 'hintChanged'; $col = '#8A5A00' }
+            $ui.HintText.Text = $txt
+            $ui.HintText.Foreground = Br $col
+            # How a run ended stands out right under the buttons: a colored box, larger text.
+            $ended = -not $st.Busy -and $st.Result
+            $ui.HintBox.Background = if (-not $ended) { [System.Windows.Media.Brushes]::Transparent } elseif ($st.Result.Ok) { Br '#E3F2E8' } else { Br '#FDECEA' }
+            $ui.HintBox.Padding = New-Object System.Windows.Thickness $(if ($ended) { 12 } else { 0 })
+            $ui.HintText.FontSize = if ($ended) { 15 } else { 13 }
+            $ui.HintText.FontWeight = if ($ended) { 'SemiBold' } else { 'Normal' }
+        }
+
+        # Scrolls an option into view once its extra fields are laid out: they open under
+        # its switch, so on a small window they could stay hidden below the edge.
+        function Show-Row([string]$name) {
+            $st.Reveal = $name
+            [void]$win.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Background, [Action]{
+                if (-not $st.Reveal) { return }
+                $ui[$st.Reveal].BringIntoView()
+                # Only now: focusing a box that has no place yet scrolls to the top.
+                if ($st.Reveal -eq 'FontRow') { [void]$ui.FontCombo.Focus() }
+                $st.Reveal = ''
+            })
+        }
+
+        function Set-State($s) {
+            $st.S = $s
+            $old = $st.Updating; $st.Updating = $true
+            try {
+                $idle = -not $st.Busy
+                if (-not $s.Found) {
+                    $ui.StatusClaude.Text = T 'statusNotFound'
+                    $ui.StatusDot.Fill = Br '#B42318'
+                    $ui.StatusBadgeText.Visibility = 'Collapsed'
+                } else {
+                    $ui.StatusClaude.Text = ((T 'statusClaude') -f $s.Version).Trim()
+                    $ui.StatusBadgeText.Visibility = 'Visible'
+                    if ($s.Patched) {
+                        $ui.StatusDot.Fill = Br '#1A7F37'
+                        $ui.StatusBadgeText.Foreground = Br '#1A6B3C'; $ui.StatusBadgeText.Text = T 'statusPatched'
+                    } else {
+                        $ui.StatusDot.Fill = Br '#C98A00'
+                        $ui.StatusBadgeText.Foreground = Br '#8A5A00'; $ui.StatusBadgeText.Text = T 'statusNotPatched'
+                    }
+                }
+
+                $ui.RtlSwitch.IsChecked = ($s.Rtl -eq 'on')
+                $fontOn = [bool]$s.FontName -or $st.FontWant
+                $ui.FontSwitch.IsChecked = $fontOn
+                $ui.FontPanel.Visibility = if ($fontOn) { 'Visible' } else { 'Collapsed' }
+                if ($s.FontName -and -not $ui.FontCombo.IsKeyboardFocusWithin) { $ui.FontCombo.Text = $s.FontName }
+                if ($s.FontName) { Select-Tag $ui.FontScopeCombo $s.FontScope }
+                Select-Tag $ui.FontPlacementCombo $s.FontPlacement
+                $localeOn = $s.EnLocale -ne 'off'
+                $ui.LocaleSwitch.IsChecked = $localeOn
+                $ui.LocalePanel.Visibility = if ($localeOn) { 'Visible' } else { 'Collapsed' }
+                if ($localeOn) { Select-Tag $ui.LocaleCombo $s.EnLocale }
+                $ui.HeUiSwitch.IsChecked = ($s.HebrewUi -ne 'off')
+                $ui.HeUiTip.Visibility = if ($s.HebrewUi -ne 'off' -and $s.EnLocale -ne 'off') { 'Visible' } else { 'Collapsed' }
+                $ui.LayoutNote.Visibility = $ui.HeUiTip.Visibility
+                if ($st.RevealNext) { Show-Row $st.RevealNext; $st.RevealNext = '' }
+                $ui.FpSwitch.IsChecked = ($s.BrowserFp -eq 'on')
+                $ui.CcSwitch.IsChecked = ($s.CcHebrew -eq 'on')
+                # Closed, "more options" still says what is on inside.
+                $on = @()
+                if ($s.BrowserFp -eq 'on') { $on += T 'fpTitle' }
+                if ($s.FontName) { $on += (T 'fontTitle') + " ($($s.FontName))" }
+                if ($localeOn) { $on += T 'localeTitle' }
+                $ui.MoreSummary.Text = if ($on.Count) { (T 'moreOn') -f ($on -join ', ') } else { T 'moreNone' }
+
+                $canAuto = $s.HasState -or $s.AutoTask
+                $ui.AutoSwitch.IsChecked = [bool]$s.AutoTask
+                $ui.AutoSwitch.IsEnabled = $canAuto -and $idle
+                $ui.AutoDesc.Text = if ($canAuto) { T 'autoDesc' } else { (T 'autoDesc') + ' ' + (T 'autoNeedsPatch') }
+
+                $ui.SettingsPanel.IsEnabled = $idle
+                $ui.ApplyBtn.IsEnabled = $s.Found -and $idle
+                $ui.RemoveBtn.IsEnabled = $s.Found -and $idle
+                $ui.ShortcutBtn.IsEnabled = $idle
+                # The shortcut is the manual way: not needed while automatic is on.
+                $ui.ShortcutBtn.Visibility = if ($s.AutoTask) { 'Collapsed' } else { 'Visible' }
+                Update-FontMsg
+                Update-Hint
+            } finally { $st.Updating = $old }
+        }
+
+        # The log takes the place of the settings, so neither has to be squeezed.
+        function Show-Log([bool]$on) {
+            $ui.LogView.Visibility = if ($on) { 'Visible' } else { 'Collapsed' }
+            $ui.SettingsView.Visibility = if ($on) { 'Collapsed' } else { 'Visible' }
+            $ui.LogBtn.Content = if ($on) { T 'logHide' } else { T 'logShow' }
+            if ($on) { $ui.LogBox.ScrollToEnd() }
+        }
+
+        function Set-Lang {
+            $rtl = $st.Lang -eq 'he'
+            $win.FlowDirection = if ($rtl) { [System.Windows.FlowDirection]::RightToLeft } else { [System.Windows.FlowDirection]::LeftToRight }
+            $win.Title = T 'appTitle'
+            foreach ($k in $texts.Keys) { $ui[$k].Text = T $texts[$k] }
+            $ui.RemoveBtn.Content = T 'remove'
+            foreach ($k in $tips.Keys) {
+                $tipText = New-Object System.Windows.Controls.TextBlock
+                $tipText.Text = T $tips[$k]; $tipText.TextWrapping = 'Wrap'; $tipText.MaxWidth = 340; $tipText.Margin = 4
+                $tipText.FlowDirection = $win.FlowDirection
+                $tipText.FontFamily = $win.FontFamily; $tipText.FontSize = 13
+                $ui[$k].ToolTip = $tipText
+                [System.Windows.Automation.AutomationProperties]::SetHelpText($ui[$k], (T $tips[$k]))
+            }
+            foreach ($k in $names.Keys) { [System.Windows.Automation.AutomationProperties]::SetName($ui[$k], (T $names[$k])) }
+            Show-Log ($ui.LogView.Visibility -eq 'Visible')
+            $ui.CopyBtn.Content = T 'copy'
+            $ui.OpenLogBtn.Content = T 'openLog'
+            $ui.LangEn.Content = T 'langEn'
+            $ui.LangHe.Content = T 'langHe'
+            $old = $st.Updating; $st.Updating = $true
+            $ui.LangEn.IsChecked = -not $rtl
+            $ui.LangHe.IsChecked = $rtl
+            $st.Updating = $old
+            Set-ComboItems $ui.FontScopeCombo @(@('all', 'scopeAll'), @('hebrew', 'scopeHebrew'), @('arabic', 'scopeArabic'))
+            Set-ComboItems $ui.FontPlacementCombo @(@('everywhere', 'placeEverywhere'), @('settings', 'placeSettings'))
+            Set-ComboItems $ui.LocaleCombo @(@('en-GB', 'localeGb'), @('en-US', 'localeUs'))
+            Set-LogDirection
+            if ($st.S) { Set-State $st.S }
+            else {
+                $ui.StatusClaude.Text = T 'statusUnknown'
+                Update-Hint
+            }
+        }
+
+        function Set-Busy([bool]$on) {
+            $st.Busy = $on
+            $ui.Progress.Visibility = if ($on) { 'Visible' } else { 'Collapsed' }
+            $ui.Progress.IsIndeterminate = $true
+            if ($st.S) { Set-State $st.S }
+            Update-Hint
+        }
+        function Start-Action($cmd) {
+            $st.Result = $null
+            $st.Step = ''
+            Set-Busy $true
+            $sync.Cmd.Enqueue($cmd)
+        }
+
+        # --- Log pane ------------------------------------------------------------------
+        $doc = $ui.LogBox.Document
+        $doc.Blocks.Clear()
+        $doc.PagePadding = New-Object System.Windows.Thickness 12, 4, 12, 4
+        $doc.LineHeight = 18
+        function Get-LogKind([string]$color) {
+            switch ($color) {
+                { $_ -in 'Green', 'DarkGreen' } { return 'ok' }
+                { $_ -in 'Yellow', 'DarkYellow' } { return 'warn' }
+                { $_ -in 'Red', 'DarkRed' } { return 'err' }
+                { $_ -in 'Magenta', 'DarkMagenta' } { return 'step' }
+                { $_ -in 'DarkGray', 'Gray', 'DarkCyan' } { return 'muted' }
+            }
+            return 'info'
+        }
+        # --- Log translation (display only) ---
+        $logExact = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+        $logTemplates = @()
+        foreach ($pair in $sync.LogHe) {
+            $en = [string]$pair[0]; $he = [string]$pair[1]
+            if ($en -notmatch '\{\d+\}') { $logExact[$en] = $he; continue }
+            $lit = [regex]::Split($en, '\{\d+\}')
+            $logTemplates += @{
+                Start = $lit[0]; Size = ($lit -join '').Length; He = $he
+                Re = '^' + ((($lit | ForEach-Object { [regex]::Escape($_) }) -join '(.+?)')) + '$'
+            }
+        }
+        # The most specific template first ('Claude Code in Hebrew: {0}' is the last resort).
+        $logTemplates = @($logTemplates | Sort-Object -Property { -$_.Size })
+        # The Hebrew for a log line as pieces (@{ Text; Ltr }), or nothing when there is
+        # no translation. Variable parts (paths, versions, Windows' own error text) are
+        # kept, left-to-right, unless they have a translation of their own.
+        function Get-LogHebrew([string]$text, [int]$depth = 0) {
+            $he = $null
+            if ($logExact.TryGetValue($text, [ref]$he)) { return @{ Text = $he; Ltr = $false } }
+            if ($depth -gt 2) { return }
+            foreach ($t in $logTemplates) {
+                if (-not $text.StartsWith($t.Start, [StringComparison]::Ordinal)) { continue }
+                $m = [regex]::Match($text, $t.Re, [System.Text.RegularExpressions.RegexOptions]::Singleline)
+                if (-not $m.Success) { continue }
+                foreach ($part in [regex]::Split($t.He, '(\{\d+\})')) {
+                    if (-not $part) { continue }
+                    if ($part -notmatch '^\{(\d+)\}$') { @{ Text = $part; Ltr = $false }; continue }
+                    $value = $m.Groups[[int]$Matches[1] + 1].Value
+                    $inner = @(Get-LogHebrew $value ($depth + 1))
+                    if ($inner.Count) { $inner } else { @{ Text = $value; Ltr = $true } }
+                }
+                return
+            }
+        }
+        function Set-LogDirection {
+            $rtl = $st.Lang -eq 'he'
+            $dir = if ($rtl) { [System.Windows.FlowDirection]::RightToLeft } else { [System.Windows.FlowDirection]::LeftToRight }
+            $ui.LogBox.FlowDirection = $dir
+            $doc.FlowDirection = $dir
+            $ui.LogBox.FontFamily = if ($rtl) { $win.FontFamily } else { New-Object System.Windows.Media.FontFamily 'Cascadia Mono, Consolas' }
+            $ui.LogBox.FontSize = if ($rtl) { 13 } else { 12 }
+            # Lines already shown are rendered again in the new language.
+            $doc.Blocks.Clear()
+            [void]$st.Text.Clear()
+            $st.Para = $null; $st.Blank = $true
+            foreach ($l in $st.Raw.ToArray()) { Add-LogText $l.Text $l.Color $l.NoNewline $false }
+            $ui.LogBox.ScrollToEnd()
+        }
+        function Add-LogBlank {
+            if ($st.Blank) { return }
+            $p = New-Object System.Windows.Documents.Paragraph
+            $p.Margin = New-Object System.Windows.Thickness 0
+            $p.FontSize = 6
+            $p.LineHeight = 6
+            $doc.Blocks.Add($p)
+            $st.Blank = $true
+        }
+        # One console line (or the start of one): the [*] [+] [!] [X] markers become
+        # icons with a hanging indent, step lines are bold, ===== rules become space.
+        function Add-LogSegment([string]$seg, [string]$color) {
+            if ($st.Para) {
+                if ($seg) {
+                    [void]$st.Text.Append($seg)
+                    $r = New-Object System.Windows.Documents.Run $seg
+                    if ($color) { $r.Foreground = Br $logColors[(Get-LogKind $color)] }
+                    $st.Para.Inlines.Add($r)
+                }
+                return
+            }
+            if ($seg -match '^\s*=*\s*$') { Add-LogBlank; [void]$st.Text.Append($seg); return }
+            $kind = Get-LogKind $color
+            $icon = ''; $body = $seg.Trim(); $bold = $false
+            if ($seg -match '^\s*\[\*\]\s*(.*)$') { $icon = [string][char]0x2022; $body = $Matches[1] }
+            elseif ($seg -match '^\s*\[[+V]\]\s*(.*)$') { $icon = [string][char]0x2713; $body = $Matches[1]; $kind = 'ok' }
+            elseif ($seg -match '^\s*\[!\]\s*(.*)$') { $icon = '!'; $body = $Matches[1]; if ($kind -ne 'err') { $kind = 'warn' } }
+            elseif ($seg -match '^\s*\[X\]\s*(.*)$') { $icon = [string][char]0x2717; $body = $Matches[1]; $kind = 'err' }
+            elseif ($seg -match ('^\s*' + [char]0x25BA + '\s*(.*)$')) { $icon = [string][char]$(if ($st.Lang -eq 'he') { 0x25C2 } else { 0x25B8 }); $body = $Matches[1]; $kind = 'step'; $bold = $true }
+            elseif ($body -cmatch '[A-Z]{3}' -and $body -cnotmatch '[a-z]') { $bold = $true; if ($kind -eq 'info') { $kind = 'head' } }
+            $p = New-Object System.Windows.Documents.Paragraph
+            $p.Foreground = Br $logColors[$kind]
+            if ($icon) {
+                $p.Margin = New-Object System.Windows.Thickness 16, 1, 0, 1
+                $p.TextIndent = -16
+                $ir = New-Object System.Windows.Documents.Run ($icon + ' ')
+                $ir.FontWeight = [System.Windows.FontWeights]::Bold
+                $p.Inlines.Add($ir)
+            } else {
+                $p.Margin = New-Object System.Windows.Thickness 0, 1, 0, 1
+            }
+            if ($kind -eq 'step') { $p.Margin = New-Object System.Windows.Thickness 16, 6, 0, 2 }
+            if ($bold) { $p.FontWeight = [System.Windows.FontWeights]::SemiBold }
+            $pieces = @()
+            if ($st.Lang -eq 'he') { $pieces = @(Get-LogHebrew $body) }
+            if ($pieces.Count) {
+                foreach ($piece in $pieces) {
+                    $r = New-Object System.Windows.Documents.Run $piece.Text
+                    if ($piece.Ltr) { $r.FlowDirection = [System.Windows.FlowDirection]::LeftToRight }
+                    $p.Inlines.Add($r)
+                }
+                [void]$st.Text.Append($(if ($icon) { "$icon " }) + (($pieces | ForEach-Object { $_.Text }) -join ''))
+            } else {
+                $p.FlowDirection = [System.Windows.FlowDirection]::LeftToRight
+                $p.Inlines.Add((New-Object System.Windows.Documents.Run $body))
+                [void]$st.Text.Append($seg)
+            }
+            # The step in progress is also shown under the button, for whoever keeps the log closed.
+            if ($kind -eq 'step') {
+                $st.Step = if ($pieces.Count) { ($pieces | ForEach-Object { $_.Text }) -join '' } else { $body }
+                if ($st.Busy) { Update-Hint }
+            }
+            $doc.Blocks.Add($p)
+            $st.Para = $p
+            $st.Blank = $false
+        }
+        function Add-LogText([string]$text, [string]$color, [bool]$noNewline, [bool]$keep = $true) {
+            if ($keep) { [void]$st.Raw.Add(@{ Text = $text; Color = $color; NoNewline = $noNewline }) }
+            $parts = $text -split "`r?`n"
+            for ($i = 0; $i -lt $parts.Count; $i++) {
+                if ($i -gt 0) { $st.Para = $null; [void]$st.Text.Append("`r`n") }
+                Add-LogSegment $parts[$i] $color
+            }
+            if (-not $noNewline) { $st.Para = $null; [void]$st.Text.Append("`r`n") }
+            $ui.LogEmpty.Visibility = 'Collapsed'
+        }
+
+        # --- Screenshots for -GuiPreview (CLAUDE_RTL_GUI_SNAPSHOT=<png path>) -----------
+        # Renders the window's content (not the title bar) at the screen's scale. A
+        # right-to-left window is mirrored by its HWND, so the render is flipped back.
+        function Save-Snapshot([string]$path) {
+            $scale = [System.Windows.PresentationSource]::FromVisual($win).CompositionTarget.TransformToDevice.M11
+            $el = $win.Content
+            $w = $el.ActualWidth; $h = $el.ActualHeight
+            $dv = New-Object System.Windows.Media.DrawingVisual
+            $ctx = $dv.RenderOpen()
+            if ($win.FlowDirection -eq [System.Windows.FlowDirection]::RightToLeft) {
+                $ctx.PushTransform((New-Object System.Windows.Media.ScaleTransform -1, 1, ($w / 2), 0))
+            }
+            $ctx.DrawRectangle((New-Object System.Windows.Media.VisualBrush $el), $null, (New-Object System.Windows.Rect 0, 0, $w, $h))
+            $ctx.Close()
+            $rtb = New-Object System.Windows.Media.Imaging.RenderTargetBitmap ([int]($w * $scale)),
+                ([int]($h * $scale)), (96 * $scale), (96 * $scale), ([System.Windows.Media.PixelFormats]::Pbgra32)
+            $rtb.Render($dv)
+            $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
+            $enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($rtb))
+            $fs = [System.IO.File]::Create($path)
+            try { $enc.Save($fs) } finally { $fs.Dispose() }
+        }
+        function Step-Snapshot {
+            $now = [DateTime]::UtcNow
+            switch ($st.SnapStage) {
+                0 {
+                    if (-not ($st.LoadedAt -and $st.S -and ($now - $st.LoadedAt).TotalMilliseconds -gt 1200)) { return }
+                    # CLAUDE_RTL_GUI_SNAPSHOT_VIEW: 'idle' and 'more' run nothing; 'busy' and 'log' run the simulated apply.
+                    $view = $sync.SnapshotView
+                    if ($view -eq 'more') { $ui.MoreToggle.IsChecked = $true }
+                    if ($view -eq 'log') { Show-Log $true }
+                    $st.SnapAt = $now
+                    $st.SnapStage = if ($view -in 'idle', 'more', 'busy') { 2 } else { 1 }
+                    if ($view -notin 'idle', 'more' -and -not $sync.Auto) { Start-Action @{ Cmd = 'apply' } }
+                }
+                1 { if (-not $st.Busy) { $st.SnapStage = 2; $st.SnapAt = $now } }
+                2 { if (($now - $st.SnapAt).TotalMilliseconds -gt 800) { $st.SnapStage = 3; Save-Snapshot $sync.Snapshot; $st.Busy = $false; $win.Close() } }
+            }
+        }
+
+        # --- Events --------------------------------------------------------------------
+        # Switches react to Checked/Unchecked, not Click, so keyboard, screen readers
+        # (UI Automation's Toggle) and the mouse all work; Set-State sets them under
+        # the Updating guard, which keeps a refresh from echoing back as a change.
+        $switchKeys = @{ RtlSwitch = 'rtl'; HeUiSwitch = 'heui'; CcSwitch = 'cc'; FpSwitch = 'fp'; LocaleSwitch = 'locale' }
+        $onSwitch = {
+            param($s, $e)
+            if (-not $st.Updating) { Send-Set @{ Key = $switchKeys[$s.Name]; Value = $(if ($s.IsChecked) { 'on' } else { 'off' }) } }
+        }
+        foreach ($n in $switchKeys.Keys) { $ui[$n].Add_Checked($onSwitch); $ui[$n].Add_Unchecked($onSwitch) }
+        $ui.LocaleSwitch.Add_Checked({ if (-not $st.Updating) { $st.RevealNext = 'LocaleRow' } })
+        $onFontSwitch = {
+            if ($st.Updating) { return }
+            if ($ui.FontSwitch.IsChecked) {
+                $st.FontWant = $true
+                $ui.FontPanel.Visibility = 'Visible'
+                if (-not ($st.S -and $st.S.FontName)) {
+                    $old = $st.Updating; $st.Updating = $true
+                    Select-Tag $ui.FontScopeCombo $(if ($st.Lang -eq 'he') { 'hebrew' } else { 'all' })
+                    $st.Updating = $old
+                }
+                Save-FontChoice
+                Show-Row 'FontRow'
+            } else {
+                $st.FontWant = $false
+                $ui.FontPanel.Visibility = 'Collapsed'
+                Send-Set @{ Key = 'font'; Name = ''; Scope = '' }
+            }
+        }
+        $ui.FontSwitch.Add_Checked($onFontSwitch)
+        $ui.FontSwitch.Add_Unchecked($onFontSwitch)
+        # Typing autocompletes from the list, so save on Enter, on leaving the box or
+        # when a font is picked from the open list -- not on every keystroke.
+        $ui.FontCombo.Add_DropDownClosed({ if (-not $st.Updating) { Save-FontChoice } })
+        $ui.FontCombo.Add_LostKeyboardFocus({ if (-not $ui.FontCombo.IsKeyboardFocusWithin) { Save-FontChoice } })
+        $ui.FontCombo.Add_KeyUp({
+            param($s, $e)
+            if ($e.Key -eq [System.Windows.Input.Key]::Return) { Save-FontChoice } else { Update-FontMsg }
+        })
+        $ui.FontScopeCombo.Add_SelectionChanged({ if (-not $st.Updating) { Save-FontChoice } })
+        $ui.FontPlacementCombo.Add_SelectionChanged({ if (-not $st.Updating) { Save-FontChoice } })
+        $ui.LocaleCombo.Add_SelectionChanged({
+            if (-not $st.Updating -and $ui.LocaleCombo.SelectedItem) { Send-Set @{ Key = 'locale'; Value = "$($ui.LocaleCombo.SelectedItem.Tag)" } }
+        })
+        $ui.MoreToggle.Add_Checked({
+            [void]$win.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Background, [Action]{
+                # Bring the section's own header to the top, with its rows under it.
+                $at = $ui.MoreToggle.TranslatePoint((New-Object System.Windows.Point 0, 0), $ui.SettingsPanel)
+                $ui.SettingsView.ScrollToVerticalOffset($at.Y - 2)
+            })
+        })
+        $ui.LogBtn.Add_Click({ Show-Log ($ui.LogView.Visibility -ne 'Visible') })
+        $onAutoSwitch = {
+            if (-not $st.Updating) { Start-Action @{ Cmd = 'autotask'; Value = $(if ($ui.AutoSwitch.IsChecked) { 'on' } else { 'off' }) } }
+        }
+        $ui.AutoSwitch.Add_Checked($onAutoSwitch)
+        $ui.AutoSwitch.Add_Unchecked($onAutoSwitch)
+        $ui.ApplyBtn.Add_Click({ if (Ask-YesNo (T 'confirmApply') 'Warning') { Start-Action @{ Cmd = 'apply' } } })
+        $ui.RemoveBtn.Add_Click({ if (Ask-YesNo (T 'confirmRemove') 'Warning') { Start-Action @{ Cmd = 'remove' } } })
+        $ui.ShortcutBtn.Add_Click({ Start-Action @{ Cmd = 'shortcut' } })
+        $ui.CopyBtn.Add_Click({
+            try {
+                $all = $st.Text.ToString()
+                if ($all) { [System.Windows.Clipboard]::SetText($all) }
+                $ui.CopyBtn.Content = T 'copied'
+                $st.CopiedAt = [DateTime]::UtcNow
+            } catch { }
+        })
+        $ui.OpenLogBtn.Add_Click({
+            if ($sync.LogFile -and (Test-Path -LiteralPath $sync.LogFile)) {
+                Start-Process -FilePath 'notepad.exe' -ArgumentList ('"' + $sync.LogFile + '"')
+            }
+        })
+        $ui.LangEn.Add_Checked({ if (-not $st.Updating) { $st.Lang = 'en'; Set-Lang; $sync.Cmd.Enqueue(@{ Cmd = 'lang'; Value = 'en' }) } })
+        $ui.LangHe.Add_Checked({ if (-not $st.Updating) { $st.Lang = 'he'; Set-Lang; $sync.Cmd.Enqueue(@{ Cmd = 'lang'; Value = 'he' }) } })
+        $win.Add_Closing({
+            param($s, $e)
+            if ($st.Busy) { $e.Cancel = $true; Show-Info (T 'waitBusy') }
+        })
+        $win.Add_Closed({ $sync.Closed = $true })
+        # Opens inside the screen the mouse is on, taskbar excluded. Done once the window
+        # has a handle: only then are the process's DPI mode and the sizes final.
+        $win.Add_SourceInitialized({
+            if ($sync.Snapshot) { return }
+            try {
+                $scale = [System.Windows.PresentationSource]::FromVisual($win).CompositionTarget.TransformToDevice.M11
+                $wa = [System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position).WorkingArea
+                $availW = $wa.Width / $scale; $availH = $wa.Height / $scale
+                $win.MinWidth = [Math]::Min($win.MinWidth, $availW)
+                $win.MinHeight = [Math]::Min($win.MinHeight, $availH)
+                $win.Width = [Math]::Min(940, $availW - 48)
+                $win.Height = [Math]::Min(810, $availH - 48)
+                $win.Left = $wa.Left / $scale + ($availW - $win.Width) / 2
+                $win.Top = $wa.Top / $scale + ($availH - $win.Height) / 2
+            } catch { $sync.GuiErrors.Enqueue("[window] placement: $($_.Exception.Message)") }
+        })
+        $win.Add_ContentRendered({
+            $st.LoadedAt = [DateTime]::UtcNow
+            # Windows applies the state a process was started in (minimized, say) to its
+            # first window too: undo it, and come up in front once.
+            $win.WindowState = [System.Windows.WindowState]::Normal
+            $win.Topmost = $true
+            [void]$win.Activate()
+            $win.Topmost = $false
+            $sync.Ready = $true
+        })
+
+        $timer = New-Object System.Windows.Threading.DispatcherTimer
+        $timer.Interval = [TimeSpan]::FromMilliseconds(80)
+        $timer.Add_Tick({
+            try {
+                $lb = $ui.LogBox
+                $atEnd = ($lb.VerticalOffset + $lb.ViewportHeight) -ge ($lb.ExtentHeight - 24)
+                $n = 0; $added = $false; $item = $null
+                while ($n -lt 300 -and $sync.Log.TryDequeue([ref]$item)) {
+                    $n++
+                    switch ($item.T) {
+                        'line' { Add-LogText $item.Text $item.Color $item.NoNewline; $added = $true }
+                        'progress' {
+                            if ($item.Done -or $item.Pct -lt 0) { $ui.Progress.IsIndeterminate = $true }
+                            else { $ui.Progress.IsIndeterminate = $false; $ui.Progress.Value = $item.Pct }
+                        }
+                        'done' {
+                            if ($item.Cmd -eq 'auto') { $st.AutoDone = $true }
+                            if ($item.Cmd -in 'apply', 'remove', 'shortcut', 'auto') { $st.Result = @{ Ok = $item.Ok; Cmd = $item.Cmd } }
+                            if ($st.Result -and -not $st.Result.Ok) { Show-Log $true }
+                            Set-Busy $false
+                        }
+                    }
+                }
+                if ($added -and $atEnd) { $lb.ScrollToEnd() }
+                if ($sync.State -and $sync.StateVersion -ne $st.Version) { $st.Version = $sync.StateVersion; Set-State $sync.State }
+                $q = $sync.Question
+                if ($q -and $q.Id -ne $st.Question) {
+                    $st.Question = $q.Id
+                    $yes = if ($sync.Snapshot) { $true } else { Ask-YesNo (T ('ask' + $q.Kind)) }
+                    $sync.Answer = @{ Id = $q.Id; Yes = $yes }
+                }
+                if ($st.CopiedAt -ne [DateTime]::MinValue -and ([DateTime]::UtcNow - $st.CopiedAt).TotalSeconds -gt 1.5) {
+                    $ui.CopyBtn.Content = T 'copy'
+                    $st.CopiedAt = [DateTime]::MinValue
+                }
+                if ($sync.Snapshot) { Step-Snapshot }
+            } catch {
+                # Surface it (log pane, and the console via $sync.GuiErrors) rather than
+                # failing silently on every tick.
+                $msg = "[window] $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
+                if ($msg -ne $st.LastError) {
+                    $st.LastError = $msg
+                    $sync.GuiErrors.Enqueue($msg)
+                    try { Add-LogText $msg 'Red' $false } catch { }
+                }
+            }
+        })
+
+        # --- Show ----------------------------------------------------------------------
+        if ($sync.Preview) { $ui.PreviewBadge.Visibility = 'Visible' }
+        # A screenshot ignores the mouse: a stray wheel turn would scroll the settings.
+        if ($sync.Snapshot) { $win.Width = 940; $win.Height = $(if ($sync.SnapshotView -eq 'more') { 1160 } else { 810 }); $win.Content.IsHitTestVisible = $false }
+        foreach ($f in $sync.Fonts) { [void]$ui.FontCombo.Items.Add($f) }
+        Set-Lang
+        # An automatic re-apply starts by itself: nothing to click until it is done.
+        if ($sync.Auto) { Set-Busy $true }
+        $timer.Start()
+        [void]$win.ShowDialog()
+        $timer.Stop()
+    } catch {
+        $sync.Error = "$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"
+    } finally {
+        $sync.Closed = $true
+    }
+}
+
+$script:GuiSync = $null
+$script:GuiPrefKey = 'HKCU:\Software\ClaudeRtlPatch'
+
+function Get-GuiStrings {
+    $lines = $PATCHER_GUI_STRINGS -split "`r?`n"
+    return (($lines[1..($lines.Count - 2)] -join "`n") | ConvertFrom-Json)
+}
+
+function Get-GuiLogHebrew {
+    $lines = $PATCHER_GUI_LOG_HE -split "`r?`n"
+    return (($lines[1..($lines.Count - 2)] -join "`n") | ConvertFrom-Json)
+}
+
+# Hides this process's console while the patcher window shows the same log, and
+# brings it back when the text menu is needed. Only a console that exists just for
+# this script is touched: this file is named on PowerShell's own command line and
+# nothing else is attached to the console -- never a console somebody is typing in. Hidden, not detached:
+# node.exe, takeown and icacls keep using it instead of opening windows of their
+# own. Returns $true when the console is ours and was changed. Never throws.
+function Set-OwnConsoleVisible([bool]$Visible) {
+    try {
+        $self = if ($PSCommandPath) { Split-Path -Leaf $PSCommandPath } else { '' }
+        if (-not $self -or [Environment]::CommandLine.IndexOf($self, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
+        if (-not ('RtlConsoleWindow' -as [type])) {
+            Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class RtlConsoleWindow {
+    [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+    [DllImport("kernel32.dll")] public static extern uint GetConsoleProcessList(uint[] ids, uint count);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+}
+'@
+        }
+        $h = [RtlConsoleWindow]::GetConsoleWindow()
+        if ($h -eq [IntPtr]::Zero) { return $false }
+        if (-not $Visible -and [RtlConsoleWindow]::GetConsoleProcessList((New-Object 'uint32[]' 4), 4) -ne 1) { return $false }
+        if ($Visible -and [RtlConsoleWindow]::IsWindowVisible($h) -and -not [RtlConsoleWindow]::IsIconic($h)) { return $false }
+        $null = [RtlConsoleWindow]::ShowWindow($h, $(if ($Visible) { 9 } else { 0 }))   # SW_RESTORE / SW_HIDE
+        return $true
+    } catch { return $false }
+}
+
+# Window language: -GuiLanguage, else the last choice (HKCU), else Windows' language.
+function Get-GuiLanguage {
+    $lang = $script:GuiLanguage
+    if (-not $lang) {
+        try { $lang = (Get-ItemProperty -Path $script:GuiPrefKey -Name 'GuiLanguage' -ErrorAction Stop).GuiLanguage } catch { }
+    }
+    if (-not $lang) { $lang = [Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName }
+    if ("$lang".Trim().ToLowerInvariant() -in 'he', 'iw', 'hebrew') { return 'he' }
+    return 'en'
+}
+
+function Save-GuiLanguage([string]$Lang) {
+    if ($Lang -notin 'en', 'he' -or $script:GuiPreviewMode) { return }
+    try {
+        if (-not (Test-Path $script:GuiPrefKey)) { New-Item -Path $script:GuiPrefKey | Out-Null }
+        Set-ItemProperty -Path $script:GuiPrefKey -Name 'GuiLanguage' -Value $Lang
+    } catch { }
+}
+
+# WPF reads fonts from files only, so the window's font is written next to the saved
+# settings (again whenever its content is not exactly ours). Returns its folder, or
+# $null: the window then uses Segoe UI.
+function Expand-GuiFont {
+    try {
+        $dir = Join-Path $global:RtlStateDir 'gui-font'
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null }
+        $files = @{}; $name = $null
+        foreach ($line in ($PATCHER_GUI_FONT -split "`r?`n")) {
+            if ($line -match '^// ---' -or -not $line) { continue }
+            if ($line -match '^# ([a-z-]+\.ttf)$') { $name = $Matches[1]; $files[$name] = New-Object System.Text.StringBuilder; continue }
+            [void]$files[$name].Append($line)
+        }
+        if (-not $files.Count) { return $null }
+        foreach ($f in $files.Keys) {
+            $path = Join-Path $dir $f
+            $text = $files[$f].ToString()
+            if ((Test-Path -LiteralPath $path) -and [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($path)) -ceq $text) { continue }
+            [System.IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($text))
+        }
+        return $dir
+    } catch { return $null }
+}
+
+# Installed font families whose names the custom-font option accepts.
+function Get-InstalledFontNames {
+    try {
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        $names = (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }
+        return @($names | Where-Object { $_ -match $script:CustomFontNameRe } | Sort-Object -Unique)
+    } catch { return @() }
+}
+
+# Everything the window shows. Finding Claude is slow, so -WithStatus re-checks it
+# (at start and after each action); a settings change reuses the last result.
+function Publish-GuiState([switch]$WithStatus) {
+    if ($WithStatus -or -not $script:GuiStatus) { $script:GuiStatus = Get-PatchStatusInfo }
+    $font = Get-CustomFontConfig
+    $state = @{
+        Found     = [bool]$script:GuiStatus.Found
+        Version   = "$($script:GuiStatus.Version)"
+        Patched   = [bool]$script:GuiStatus.Patched
+        AutoTask  = [bool](Get-ScheduledTask -TaskName $global:RtlTaskName -ErrorAction SilentlyContinue)
+        HasState  = [bool](Test-Path -LiteralPath $global:RtlStateFile)
+        Rtl       = Get-RtlConfig
+        FontName  = $font.Name
+        FontScope = $(if ($font.Scope) { $font.Scope } else { 'arabic' })
+        FontPlacement = $(if ($font.Placement -eq 'settings') { 'settings' } else { 'everywhere' })
+        EnLocale  = Get-ForceEnLocaleConfig
+        BrowserFp = Get-BrowserFpConfig
+        HebrewUi  = Get-HebrewUiConfig
+        CcHebrew  = Get-ClaudeCodeHebrewConfig
+        Changed   = (Get-MenuSettingsKey) -ne $script:GuiBaseline
+    }
+    $script:GuiSync.State = $state
+    $script:GuiSync.StateVersion = $script:GuiSync.StateVersion + 1
+}
+
+# The window's answer to a yes/no question asked in the middle of an action.
+function Request-GuiConfirm([string]$Kind) {
+    $sync = $script:GuiSync
+    if (-not $sync) { return $false }
+    $id = [Guid]::NewGuid().ToString('N')
+    $sync.Question = @{ Id = $id; Kind = $Kind }
+    try {
+        while (-not $sync.Closed) {
+            $a = $sync.Answer
+            if ($a -and $a.Id -eq $id) { return [bool]$a.Yes }
+            Start-Sleep -Milliseconds 100
+        }
+        return $false
+    } finally { $sync.Question = $null }
+}
+
+# A settings change from the window, saved with the same functions as the menu.
+function Set-GuiSetting($c) {
+    switch ($c.Key) {
+        'rtl' { $v = ConvertTo-OnOff $c.Value; if ($v) { Save-RtlConfig $v } }
+        'fp'  { $v = ConvertTo-OnOff $c.Value; if ($v) { Save-BrowserFpConfig $v } }
+        'cc'  { $v = ConvertTo-OnOff $c.Value; if ($v) { Save-ClaudeCodeHebrewConfig $v } }
+        'locale' { $v = ConvertTo-ForceEnLocaleState $c.Value; if ($v) { Save-ForceEnLocaleConfig $v } }
+        'heui'   { $v = ConvertTo-HebrewUiState $c.Value; if ($v) { Save-HebrewUiConfig $v } }
+        'font' {
+            $name = "$($c.Name)".Trim()
+            $scope = "$($c.Scope)".Trim().ToLowerInvariant()
+            if ($scope -notmatch $script:CustomFontScopeRe) { $scope = 'arabic' }
+            $place = "$($c.Placement)".Trim().ToLowerInvariant()
+            if ($place -notmatch $script:CustomFontPlacementRe) { $place = 'everywhere' }
+            if (-not $name) {
+                Remove-Item -LiteralPath $script:CustomFontFile -Force -ErrorAction SilentlyContinue
+            } elseif ($name -match $script:CustomFontNameRe) {
+                Save-CustomFontConfig $name $scope $place
+            } else {
+                Write-Warn "Ignoring custom font '$name': only letters, digits, spaces and hyphens are allowed (max 63 chars)."
+            }
+        }
+    }
+}
+
+# -GuiPreview: what an action would print, with nothing changed on the computer.
+function Invoke-GuiPreviewAction([string]$Name, $Value) {
+    switch ($Name) {
+        'apply' {
+            Write-Host "`n=======================================================" -ForegroundColor Cyan
+            Write-Host "     INSTALLING CLAUDE SMART RTL PATCH (PREVIEW)" -ForegroundColor Cyan
+            Write-Host "=======================================================`n" -ForegroundColor Cyan
+            $dir = $null
+            try { $dir = Find-ClaudeDir } catch { }
+            if (-not $dir) { $dir = 'C:\Program Files\WindowsApps\Claude_1.0.0.0_x64__example' }
+            Write-Success "Found Claude at: $dir"
+            $font = Get-CustomFontConfig
+            Write-Log ("Settings: text direction $(Get-RtlConfig), font '$($font.Name)' ($($font.Scope), $($font.Placement)), layout " +
+                "$(Get-ForceEnLocaleConfig), fingerprint $(Get-BrowserFpConfig), Hebrew UI $(Get-HebrewUiConfig), Claude Code $(Get-ClaudeCodeHebrewConfig)")
+            Write-Step "Stopping Claude Desktop and its service..."
+            Start-Sleep -Milliseconds 500
+            Write-Success "Claude Desktop stopped."
+            Write-Step "Patching app.asar..."
+            Write-Log "Injecting the RTL payload into the renderer chunks..."
+            Start-Sleep -Milliseconds 500
+            Write-Success "app.asar patched (preview: not written)."
+            Write-Step "Updating the ASAR hash in claude.exe..."
+            for ($p = 0; $p -le 100; $p += 10) {
+                Write-Progress -Activity 'Scanning claude.exe for ASAR hash matches' -Status "$p%" -PercentComplete $p
+                if ($p % 20 -eq 0) { Write-Host "  [*] Scanned $p%..." -ForegroundColor DarkCyan }
+                Start-Sleep -Milliseconds 150
+            }
+            Write-Progress -Activity 'Scanning claude.exe for ASAR hash matches' -Completed
+            Write-Warn "Preview mode: nothing on this computer was changed."
+            Write-Step "Starting Claude Desktop..."
+            Start-Sleep -Milliseconds 300
+            Write-Host "`n=======================================================" -ForegroundColor Green
+            Write-Host " PATCH INSTALLATION COMPLETED SUCCESSFULLY! ENJOY!" -ForegroundColor Green
+            Write-Host "=======================================================`n" -ForegroundColor Green
+            if (-not $Auto -and -not (Get-ScheduledTask -TaskName $global:RtlTaskName -ErrorAction SilentlyContinue)) {
+                $yes = Request-GuiConfirm 'AutoRepatch'
+                Write-Log "Auto re-patch answer: $(if ($yes) { 'yes' } else { 'no' }) (preview: no task installed)."
+            }
+        }
+        'remove' {
+            Write-Host "`n=======================================================" -ForegroundColor Cyan
+            Write-Host "     RESTORING CLAUDE TO ORIGINAL STATE (PREVIEW)" -ForegroundColor Cyan
+            Write-Host "=======================================================`n" -ForegroundColor Cyan
+            Write-Step "Restoring app.asar and claude.exe from backup..."
+            Start-Sleep -Milliseconds 600
+            Write-Warn "Preview mode: nothing on this computer was changed."
+        }
+        'shortcut' {
+            Write-Step "Creating Quick Update Shortcut..."
+            Write-Warn "Preview mode: no shortcut was created."
+        }
+        'autotask' {
+            if ($Value -eq 'on') { Write-Step 'Installing Auto-Update Watcher (Scheduled Task)...' } else { Write-Step 'Removing Auto-Update Watcher (Scheduled Task)...' }
+            Write-Warn "Preview mode: the scheduled task was not changed."
+        }
+    }
+}
+
+# The -Auto run, in the window or in the console. Returns whether it succeeded.
+function Invoke-AutoRepatch {
+    $script:AutoRepatchRan = $true
+    Write-Host "`n=======================================================" -ForegroundColor Cyan
+    Write-Host "  AUTO RE-PATCH MODE (triggered by Claude update)" -ForegroundColor Cyan
+    Write-Host "=======================================================`n" -ForegroundColor Cyan
+    $script:AutoRepatchOk = $true
+    try {
+        if ($script:GuiPreviewMode) { $null = Invoke-GuiPreviewAction 'apply' } else { $null = Install-Patch }
+    } catch {
+        Write-Host "`n[!] Auto patch failed: $($_.Exception.Message)" -ForegroundColor Red
+        # Failures before the transaction (preflight, backups, ownership) land here;
+        # one already recorded inside the transaction is not counted twice.
+        Register-AutoPatchFailure $_.Exception.Message
+        $script:AutoRepatchOk = $false
+    }
+    # Anything clicked in the window from here on is an ordinary action.
+    $script:Auto = $false
+    return $script:AutoRepatchOk
+}
+
+function Invoke-GuiCommand($c) {
+    if ($c.Cmd -eq 'lang') { Save-GuiLanguage "$($c.Value)"; return }
+    if ($c.Cmd -eq 'set') {
+        try { Set-GuiSetting $c } catch { Write-Warn "Could not save the setting: $($_.Exception.Message)" }
+        Publish-GuiState
+        return
+    }
+    $ok = $true
+    try {
+        if ($c.Cmd -eq 'auto') {
+            $ok = Invoke-AutoRepatch
+        } elseif ($script:GuiPreviewMode) {
+            Invoke-GuiPreviewAction $c.Cmd $c.Value
+        } else {
+            switch ($c.Cmd) {
+                'apply'    { Install-Patch }
+                'remove'   { Restore-Patch }
+                'shortcut' { Create-UpdateShortcut }
+                'autotask' { if ($c.Value -eq 'on') { Install-AutoUpdateTask } else { Uninstall-AutoUpdateTask } }
+            }
+        }
+    } catch {
+        $ok = $false
+        Write-Host "`n[X] $($_.Exception.Message)" -ForegroundColor Red
+    }
+    if ($c.Cmd -in 'apply', 'auto' -and $ok) { $script:GuiBaseline = Get-MenuSettingsKey }
+    Publish-GuiState -WithStatus
+    # Restore-Patch reports an abort without throwing: judge it by the result.
+    if ($c.Cmd -eq 'remove' -and $ok -and -not $script:GuiPreviewMode) { $ok = -not $script:GuiStatus.Patched }
+    $script:GuiSync.Log.Enqueue(@{ T = 'done'; Cmd = $c.Cmd; Ok = $ok })
+}
+
+# While the window is open, Write-Host and Write-Progress also feed its log. These
+# script-scope functions shadow the cmdlets for every function in this script.
+function Enable-GuiOutputMirror {
+    Set-Item -Path function:script:Write-Host -Value {
+        param(
+            [Parameter(Position = 0, ValueFromPipeline = $true)][object]$Object,
+            [switch]$NoNewline,
+            [object]$Separator = ' ',
+            [System.ConsoleColor]$ForegroundColor,
+            [System.ConsoleColor]$BackgroundColor
+        )
+        process {
+            Microsoft.PowerShell.Utility\Write-Host @PSBoundParameters
+            $text = if ($null -eq $Object) { '' }
+                    elseif ($Object -is [System.Collections.IEnumerable] -and $Object -isnot [string]) { (@($Object) | ForEach-Object { "$_" }) -join "$Separator" }
+                    else { "$Object" }
+            $color = if ($PSBoundParameters.ContainsKey('ForegroundColor')) { "$ForegroundColor" } else { '' }
+            if ($script:GuiSync) { $script:GuiSync.Log.Enqueue(@{ T = 'line'; Text = $text; Color = $color; NoNewline = [bool]$NoNewline }) }
+        }
+    }
+    Set-Item -Path function:script:Write-Progress -Value {
+        param(
+            [Parameter(Position = 0)][string]$Activity,
+            [Parameter(Position = 1)][string]$Status,
+            [int]$Id,
+            [int]$PercentComplete = -1,
+            [int]$SecondsRemaining,
+            [string]$CurrentOperation,
+            [int]$ParentId,
+            [switch]$Completed,
+            [int]$SourceId
+        )
+        Microsoft.PowerShell.Utility\Write-Progress @PSBoundParameters
+        if ($script:GuiSync) { $script:GuiSync.Log.Enqueue(@{ T = 'progress'; Pct = $PercentComplete; Done = [bool]$Completed }) }
+    }
+}
+
+function Disable-GuiOutputMirror {
+    # No scope prefix here: Remove-Item ignores 'function:script:' and removes nothing.
+    foreach ($n in 'Write-Host', 'Write-Progress') {
+        if (Test-Path -Path "function:$n") { Remove-Item -Path "function:$n" -ErrorAction SilentlyContinue }
+    }
+}
+
+# -GuiPreview runs unelevated: settings go to a scratch copy, never ProgramData.
+function Initialize-GuiPreview {
+    $script:GuiPreviewMode = $true
+    $dir = Join-Path ([IO.Path]::GetTempPath()) 'ClaudeRtlPatch-preview'
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
+    foreach ($v in 'CustomFontFile', 'CustomFontLegacy', 'BrowserFpFile', 'RtlFile', 'ForceEnLocaleFile', 'HebrewUiFile',
+                   'ClaudeCodeHebrewFile', 'ClaudeCodeHebrewManifest', 'BrowserFpPreloadFile') {
+        $real = (Get-Variable -Name $v -Scope Script).Value
+        $copy = Join-Path $dir (Split-Path -Leaf $real)
+        if (-not (Test-Path -LiteralPath $copy) -and (Test-Path -LiteralPath $real)) {
+            try { Copy-Item -LiteralPath $real -Destination $copy } catch { }
+        }
+        Set-Variable -Name $v -Scope Script -Value $copy
+    }
+    $global:RtlStateDir = $dir
+    $global:PatchLogFile = Join-Path $dir 'patch.log'
+}
+
+# Opens the patcher window and serves it until it closes. Returns $false when it
+# could not open (the caller falls back to the text menu). With -AutoApply it starts
+# applying the patch right away, as after a Claude update.
+function Show-PatcherGui([switch]$AutoApply) {
+    try {
+        if (-not [Environment]::UserInteractive) { return $false }
+        Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
+    } catch {
+        Write-Host "The patcher window is not available here; using the console. ($($_.Exception.Message))" -ForegroundColor Yellow
+        return $false
+    }
+
+    $sync = [hashtable]::Synchronized(@{})
+    $sync.Log = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
+    $sync.Cmd = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
+    $sync.Xaml = $PATCHER_GUI_XAML
+    $sync.Lang = Get-GuiLanguage
+    $sync.Fonts = Get-InstalledFontNames
+    $sync.FontNameRe = $script:CustomFontNameRe
+    $sync.LogFile = $global:PatchLogFile
+    $sync.Preview = [bool]$script:GuiPreviewMode
+    $sync.Snapshot = $(if ($script:GuiPreviewMode -and $env:CLAUDE_RTL_GUI_SNAPSHOT) { $env:CLAUDE_RTL_GUI_SNAPSHOT } else { $null })
+    $sync.SnapshotView = "$env:CLAUDE_RTL_GUI_SNAPSHOT_VIEW"
+    $sync.FontDir = Expand-GuiFont
+    $sync.Auto = [bool]$AutoApply
+    $sync.StateVersion = 0
+    $sync.Ready = $false; $sync.Closed = $false; $sync.Error = $null
+    $sync.Question = $null; $sync.Answer = $null
+    $sync.GuiErrors = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
+    try { $sync.LogHe = Get-GuiLogHebrew } catch { $sync.LogHe = @() }
+    try { $sync.Strings = Get-GuiStrings } catch {
+        Write-Host "The patcher window text could not be read; using the console." -ForegroundColor Yellow
+        return $false
+    }
+    if ($script:GuiLanguage) { Save-GuiLanguage $sync.Lang }
+
+    $rs = [RunspaceFactory]::CreateRunspace()
+    $rs.ApartmentState = [System.Threading.ApartmentState]::STA
+    $rs.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+    $rs.Open()
+    $ps = [PowerShell]::Create()
+    $ps.Runspace = $rs
+    [void]$ps.AddScript($PatcherGuiScript.ToString()).AddArgument($sync)
+    $handle = $ps.BeginInvoke()
+
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while (-not $sync.Ready -and -not $sync.Closed -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 50 }
+    if (-not $sync.Ready) {
+        $why = if ($sync.Error) { $sync.Error } else { 'it did not open in time' }
+        Write-Host "The patcher window could not open ($why); using the console." -ForegroundColor Yellow
+        try { $ps.Stop() } catch { }
+        $ps.Dispose(); $rs.Dispose()
+        return $false
+    }
+
+    $script:ConsoleHidden = Set-OwnConsoleVisible $false
+    Write-Host ""
+    Write-Host "  The patcher window is open and shows the same log as this console." -ForegroundColor DarkGray
+    $script:GuiSync = $sync
+    $script:GuiBaseline = Get-MenuSettingsKey
+    Enable-GuiOutputMirror
+    try {
+        if ($script:GuiPreviewMode) { Write-Warn "Preview mode: the window works, but every action is simulated." }
+        Publish-GuiState -WithStatus
+        if ($AutoApply) { $sync.Cmd.Enqueue(@{ Cmd = 'auto' }) }
+        while (-not $sync.Closed -and -not $handle.IsCompleted) {
+            $c = $null
+            if ($sync.Cmd.TryDequeue([ref]$c)) {
+                try { Invoke-GuiCommand $c }
+                catch {
+                    Write-Host $_.Exception.Message -ForegroundColor Red
+                    $sync.Log.Enqueue(@{ T = 'done'; Cmd = $c.Cmd; Ok = $false })
+                }
+            } else {
+                Start-Sleep -Milliseconds 80
+            }
+            $ge = $null
+            while ($sync.GuiErrors.TryDequeue([ref]$ge)) { Microsoft.PowerShell.Utility\Write-Host $ge -ForegroundColor Red }
+        }
+    } finally {
+        Disable-GuiOutputMirror
+        $script:GuiSync = $null
+        try { $ps.EndInvoke($handle) } catch { }
+        $ps.Dispose(); $rs.Dispose()
+    }
+    if ($sync.Error) {
+        if ($script:ConsoleHidden) { $null = Set-OwnConsoleVisible $true; $script:ConsoleHidden = $false }
+        Write-Host "The patcher window closed with an error: $($sync.Error)" -ForegroundColor Red
+        return $false
+    }
+    return $true
+}
+
+# -----------------------------------------------------------------------------
 # MAIN MENU LOOP
 # -----------------------------------------------------------------------------
 # INTERACTIVE MENU
 # Letters change a setting (saved at once, used every time the patch is applied,
 # auto re-patches included); digits run an action now.
-function Get-MenuPatchStatus {
+# @{ Found; Version; Patched } for the console menu and the patcher window.
+function Get-PatchStatusInfo {
+    $info = @{ Found = $false; Version = ''; Patched = $false }
     $dir = $null
     try { $dir = Find-ClaudeDir } catch { }
-    if (-not $dir) { return @{ Text = 'Claude Desktop was not found on this computer.'; Color = 'Yellow' } }
+    if (-not $dir) { return $info }
+    $info.Found = $true
     $ver = Get-ClaudeVersionFromPath $dir
+    if ($ver) { $info.Version = $ver.ToString() }
     $asar = Join-Path $dir 'app\resources\app.asar'
-    $patched = $false
     try {
         # A re-apply always starts from the backup, so a patched app.asar differs from it.
         if ((Test-Path -LiteralPath "$asar.bak") -and (Test-Path -LiteralPath $asar)) {
-            $patched = (Get-Item -LiteralPath $asar).Length -ne (Get-Item -LiteralPath "$asar.bak").Length
+            $info.Patched = (Get-Item -LiteralPath $asar).Length -ne (Get-Item -LiteralPath "$asar.bak").Length
         }
     } catch { }
-    if ($patched) { return @{ Text = "Claude $ver -- the patch is applied."; Color = 'Green' } }
-    return @{ Text = "Claude $ver -- not patched."; Color = 'Yellow' }
+    return $info
+}
+
+function Get-MenuPatchStatus {
+    $info = Get-PatchStatusInfo
+    if (-not $info.Found) { return @{ Text = 'Claude Desktop was not found on this computer.'; Color = 'Yellow' } }
+    if ($info.Patched) { return @{ Text = "Claude $($info.Version) -- the patch is applied."; Color = 'Green' } }
+    return @{ Text = "Claude $($info.Version) -- not patched."; Color = 'Yellow' }
 }
 
 function Get-MenuSettingsKey {
     $f = Get-CustomFontConfig
-    return "$(Get-RtlConfig)|$($f.Name)|$($f.Scope)|$(Get-ForceEnLocaleConfig)|$(Get-BrowserFpConfig)|$(Get-HebrewUiConfig)|$(Get-ClaudeCodeHebrewConfig)"
+    return "$(Get-RtlConfig)|$($f.Name)|$($f.Scope)|$($f.Placement)|$(Get-ForceEnLocaleConfig)|$(Get-BrowserFpConfig)|$(Get-HebrewUiConfig)|$(Get-ClaudeCodeHebrewConfig)"
 }
 
 function Write-MenuSetting([string]$Key, [string]$Name, [string]$Value, [bool]$On, [string]$Hint) {
@@ -5739,7 +8676,10 @@ function Show-Menu {
         Write-Host "  WHAT THE PATCH DOES  (type a letter to switch it; saved for next time)" -ForegroundColor DarkCyan
         Write-MenuSetting 'A' 'Hebrew/Arabic text direction' $rtl.ToUpperInvariant() ($rtl -eq 'on') `
             'Right-aligns Hebrew/Arabic text in chats; code and English stay left-to-right.'
-        $fontVal = if ($font.Name) { "$($font.Name), $($script:CustomFontScopeDesc[$font.Scope])" } else { 'OFF' }
+        $fontVal = if ($font.Name) {
+            $v = "$($font.Name), $($script:CustomFontScopeDesc[$font.Scope])"
+            if ($font.Placement -eq 'settings') { "$v, via Claude Settings" } else { $v }
+        } else { 'OFF' }
         Write-MenuSetting 'B' 'Custom text font' $fontVal ([bool]$font.Name) `
             'Shows text in a font you installed, e.g. Heebo for Hebrew. Works without A.'
         $enVal = if ($en -eq 'off') { 'OFF' } else { "ON ($en)" }
@@ -5834,26 +8774,28 @@ public static class RtlConsoleMode {
     }
 }
 
-if ($Auto) {
+$script:AutoRepatchRan = $false
+$script:AutoRepatchOk = $false
+if ($Auto -and -not $GuiPreview) {
+    Remove-ItemProperty -Path $script:CustomFontStageKey -Name 'ConsolePending' -ErrorAction SilentlyContinue
     $savedConsoleMode = Set-ConsoleQuickEdit $false
-    Write-Host "`n=======================================================" -ForegroundColor Cyan
-    Write-Host "  AUTO RE-PATCH MODE (triggered by Claude update)" -ForegroundColor Cyan
-    Write-Host "=======================================================`n" -ForegroundColor Cyan
-    $exitCode = 0
-    try {
-        Install-Patch
-    } catch {
-        Write-Host "`n[!] Auto patch failed: $($_.Exception.Message)" -ForegroundColor Red
-        # Failures before the transaction (preflight, backups, ownership) land here;
-        # one already recorded inside the transaction is not counted twice.
-        Register-AutoPatchFailure $_.Exception.Message
-        $exitCode = 1
+    if (-not $Console -and (Show-PatcherGui -AutoApply)) {
+        [Environment]::Exit($(if ($script:AutoRepatchOk) { 0 } else { 1 }))
     }
+    # No window: the same run in the console. A window that broke after the run
+    # started must not start it a second time.
+    if (-not $script:AutoRepatchRan) { $null = Invoke-AutoRepatch }
+    $exitCode = if ($script:AutoRepatchOk) { 0 } else { 1 }
 
     if ($null -ne $savedConsoleMode) { $null = Set-ConsoleQuickEdit $true $savedConsoleMode }
     Write-Host "`nPress Enter to close this window..." -ForegroundColor DarkGray
     $null = Read-Host
     Exit $exitCode
+} elseif ($GuiPreview) {
+    # Layout check only: unelevated, settings in a scratch copy, actions simulated.
+    Initialize-GuiPreview
+    if (-not (Show-PatcherGui -AutoApply:$Auto)) { Write-Host "The patcher window could not open." -ForegroundColor Red }
+    elseif ($script:ConsoleHidden) { [Environment]::Exit(0) }
 } else {
     # Persist toggles passed on the command line (or staged across elevation) now,
     # so the menu labels show them; Install-Patch re-resolves to the same saved value.
@@ -5863,5 +8805,23 @@ if ($Auto) {
     $null = Resolve-ForceEnLocale
     $null = Resolve-HebrewUi
     $null = Resolve-ClaudeCodeHebrew
-    Show-Menu
+
+    # The window by default; the text menu on -Console (also staged across UAC) or
+    # when the window can't open.
+    $wantConsole = [bool]$Console
+    try {
+        if ((Get-ItemProperty -Path $script:CustomFontStageKey -Name 'ConsolePending' -ErrorAction Stop).ConsolePending -eq '1') { $wantConsole = $true }
+    } catch { }
+    Remove-ItemProperty -Path $script:CustomFontStageKey -Name 'ConsolePending' -ErrorAction SilentlyContinue
+
+    if (-not $wantConsole -and (Show-PatcherGui)) {
+        # install.ps1 opens this console with -NoExit just to keep the log readable;
+        # the window showed the log, so end the process with it -- a hidden console
+        # must never be left behind.
+        if ($script:ConsoleHidden -or ($TrustedPubKey -and [Environment]::CommandLine -match '(?i)-NoExit')) { [Environment]::Exit(0) }
+    } else {
+        # In case this console was started minimized.
+        $null = Set-OwnConsoleVisible $true
+        Show-Menu
+    }
 }

@@ -134,3 +134,10 @@ test('stripLeadingLTR drops leading filename then detects RTL', () => {
     const stripped = core.stripLeadingLTR('foo.js שלום עולם');
     assert.strictEqual(core.firstStrong(stripped), 'rtl');
 });
+
+test('hasMixedLines: a Hebrew line that opens in Latin is still a Hebrew line', () => {
+    assert.equal(core.hasMixedLines('React היא ספרייה פופולרית לבניית ממשקים\nהיא מתאימה לאפליקציות דינמיות'), false);
+    assert.equal(core.hasMixedLines('זו שורה בעברית\nThis line is in English'), true);
+    assert.equal(core.hasMixedLines('One line\nanother line'), false);
+    assert.equal(core.hasMixedLines('שורה בעברית\n123'), false);
+});

@@ -122,18 +122,37 @@
         }
 
         // localStorage writes before claude.ai's first-paint script picks a locale.
-        // "auto" switches to Hebrew ONCE (remembering the previous choice); after
-        // that the user's own pick in the language menu is respected.
-        function planLocaleStorage(mode, ls) {
+        // "auto" switches to Hebrew ONCE per activation (applyId; remembering the
+        // previous choice); after that the user's own pick in the language menu is
+        // respected, until the option is turned off and on again.
+        function planLocaleStorage(mode, ls, applyId) {
+            var id = applyId && String(applyId).indexOf('__') !== 0 ? String(applyId) : '1';
             var plan = { set: {}, remove: [] };
             function get(k) { return ls && typeof ls[k] === 'string' ? ls[k] : null; }
-            if (mode === 'auto' && get(LS_APPLIED) !== '1') {
+            if (mode === 'auto' && get(LS_APPLIED) !== id) {
                 plan.set[LS_PREV] = JSON.stringify({ locale: get(SPA_LOCALE), source: get(SPA_SOURCE) });
-                plan.set[LS_APPLIED] = '1';
+                plan.set[LS_APPLIED] = id;
                 plan.set[SPA_LOCALE] = LOCALE;
                 plan.set[SPA_SOURCE] = 'user_choice';
             }
             return plan;
+        }
+
+        // keepLtr (window layout option on): CSS for Hebrew text in an LTR page. Each
+        // text box orders its words by its own content while staying on the left side;
+        // chats, editors and code are left alone. A first, low-priority layer, so
+        // Claude's own alignment (centered text, for example) still wins.
+        function ltrLayoutCss() {
+            var H = ':root:lang(he) ';
+            var SKIP = ':not([dir],[dir] *,[contenteditable],[contenteditable] *,pre,pre *,code,kbd,kbd *,svg,svg *,.katex,.katex *,.whitespace-pre)';
+            return '@layer claude-rtl-ltr-layout{' +
+                H + 'body{text-align:left}' +
+                H + ':where([dir="rtl"],[contenteditable],textarea){text-align:start}' +
+                H + '.text-start:not([dir="rtl"] *,[contenteditable] *){text-align:left!important}' +
+                H + 'body :where(div,p,span,label,button,a,h1,h2,h3,h4,h5,h6,li,td,th,legend,summary,output)' + SKIP +
+                '{unicode-bidi:plaintext!important}' +
+                H + '::placeholder,' + H + '[contenteditable]::before,' + H + '[contenteditable] ::before{unicode-bidi:plaintext!important}' +
+                H + 'input::placeholder{text-align:left}}';
         }
 
         function isProfileUrl(url, base) {
@@ -168,7 +187,7 @@
             LOCALE: LOCALE, LS_APPLIED: LS_APPLIED, LS_PREV: LS_PREV, SPA_LOCALE: SPA_LOCALE, SPA_SOURCE: SPA_SOURCE,
             normalizeMode: normalizeMode, parseCatalogLocales: parseCatalogLocales, isBootstrapUrl: isBootstrapUrl,
             isReleasedList: isReleasedList, addLocaleToFeatures: addLocaleToFeatures, findFeatures: findFeatures,
-            rewriteBootstrapText: rewriteBootstrapText, planLocaleStorage: planLocaleStorage,
+            rewriteBootstrapText: rewriteBootstrapText, planLocaleStorage: planLocaleStorage, ltrLayoutCss: ltrLayoutCss,
             isProfileUrl: isProfileUrl, isLocaleOnlyUpdate: isLocaleOnlyUpdate, profileWithLocale: profileWithLocale
         };
         if (cfg && cfg.exportOnly) return api;
@@ -183,6 +202,35 @@
         var mode = normalizeMode(cfg && cfg.mode);
         if (mode === 'off') return;
 
+        // For an RTL interface language claude.ai sets <html dir="rtl">, which moves the
+        // sidebar to the right whatever the app locale is. With the window layout option
+        // on, that one assignment is ignored; everything that mirrors follows it.
+        function keepLayoutLtr() {
+            var proto = window.HTMLElement.prototype;
+            var dir = Object.getOwnPropertyDescriptor(proto, 'dir');
+            if (!dir || !dir.set || !dir.configurable) return;
+            Object.defineProperty(proto, 'dir', {
+                configurable: true, enumerable: dir.enumerable, get: dir.get,
+                set: function (v) {
+                    if (v === 'rtl' && this === document.documentElement) return;
+                    dir.set.call(this, v);
+                }
+            });
+            function addCss() {
+                if (!document.head) return false;
+                var s = document.createElement('style');
+                s.id = 'claude-rtl-ltr-layout';
+                s.textContent = ltrLayoutCss();
+                document.head.prepend(s); // first, so its layer is the weakest
+                return true;
+            }
+            if (!addCss()) {
+                var mo = new MutationObserver(function () { if (addCss()) mo.disconnect(); });
+                mo.observe(document, { childList: true, subtree: true });
+            }
+        }
+        try { if (cfg.keepLtr) keepLayoutLtr(); } catch (_) {}
+
         var store = null;
         try { store = window.localStorage; } catch (_) {}
         function lsGet(k) { try { return store ? store.getItem(k) : null; } catch (_) { return null; } }
@@ -192,7 +240,7 @@
                 var plan = planLocaleStorage(mode, {
                     'claude-rtl-patch:hebrew-ui-applied': lsGet(LS_APPLIED),
                     'spa:locale': lsGet(SPA_LOCALE), 'spa:locale-source': lsGet(SPA_SOURCE)
-                });
+                }, cfg.applyId);
                 Object.keys(plan.set).forEach(function (k) { store.setItem(k, plan.set[k]); });
                 plan.remove.forEach(function (k) { store.removeItem(k); });
             }
@@ -296,7 +344,7 @@
         if (window.__claudeRtlHebrewUiPreload) return; // once per window, like the RTL payload
         window.__claudeRtlHebrewUiPreload = true;
         if (window.top !== window || location.hostname !== 'claude.ai') return;
-        var cfg = { mode: '__HEBREW_UI_MODE__' };
+        var cfg = { mode: '__HEBREW_UI_MODE__', keepLtr: '__HEBREW_UI_KEEP_LTR__' === 'on', applyId: '__HEBREW_UI_APPLY_ID__' };
         if (cfg.mode.indexOf('__') === 0) return; // unreplaced placeholder: stay off
         var electron = require('electron');
         if (process.contextIsolated === false) { claudeHebrewUi(cfg); return; }

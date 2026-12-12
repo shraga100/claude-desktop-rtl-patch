@@ -33,6 +33,11 @@
         if (CUSTOM_FONT.indexOf('__') === 0) CUSTOM_FONT = '';
         var CUSTOM_FONT_SCOPE = '__RTL_CUSTOM_FONT_SCOPE__';
         if (CUSTOM_FONT_SCOPE.indexOf('__') === 0) CUSTOM_FONT_SCOPE = 'arabic';
+        // Where the font is switched on: 'everywhere' (always, over Claude's own font
+        // choice) or 'settings' (only when Claude's Settings > Appearance > Interface
+        // font is "System"). Anything else, unreplaced included, is 'everywhere'.
+        var CUSTOM_FONT_PLACEMENT = '__RTL_CUSTOM_FONT_PLACEMENT__';
+        if (CUSTOM_FONT_PLACEMENT !== 'settings') CUSTOM_FONT_PLACEMENT = 'everywhere';
         // 'off' (patch.ps1 -Rtl off): only the custom font is applied, and text
         // direction is left to Claude. Anything else, unreplaced included, is on.
         var RTL_TEXT = '__RTL_TEXT_MODE__' !== 'off';
@@ -76,21 +81,12 @@
             return out;
         }
 
-        // Lines in both scripts: no single direction is right, so let each line pick its own.
-        function hasMixedLines(text) {
-            var rtl = false, ltr = false;
-            text.split('\n').forEach(function(line) {
-                var d = firstStrong(line);
-                if (d === 'rtl') rtl = true; else if (d === 'ltr') ltr = true;
-            });
-            return rtl && ltr;
-        }
-
         function fixBlock(el) {
             if (el.closest(SKIP_SEL) || isNativeRtl(el)) return;
             // A quote sides with its first paragraph, as in Claude's own rule.
             var quote = el.tagName === 'BLOCKQUOTE';
             var text = proseText(quote && el.firstElementChild || el);
+            // Lines in both scripts: no single direction is right, so each line picks its own.
             if (hasRTL(text) && !quote && text.indexOf('\n') !== -1 && hasMixedLines(text)) {
                 unstamp(el);
                 setAttr(el, SPLIT_FLAG, '1');
@@ -192,9 +188,11 @@
         // font-family declaration is re-declared verbatim in a shadow stylesheet with
         // the scoped family prepended -- appended last so source order settles the
         // tie. Idempotent; re-run as the SPA's split CSS chunks arrive.
-        function injectCustomFont() {
-            if (!CUSTOM_FONT || !document.head || !document.body) return;
-            var FAM = 'claude-rtl-custom';
+        var CUSTOM_FAM = 'claude-rtl-custom';
+        var CUSTOM_FONT_STYLE_ID = 'claude-rtl-custom-font';
+
+        // The scoped family: @font-face rules named CUSTOM_FAM, one per weight.
+        function customFontFaces() {
             var RANGES = {
                 arabic: 'U+0600-06FF,U+0750-077F,U+08A0-08FF,U+FB50-FDFF,U+FE70-FEFF',
                 hebrew: 'U+0590-05FF,U+FB1D-FB4F'
@@ -203,16 +201,74 @@
             // glyph the font supplies; glyphs it lacks fall through to the next family.
             var range = RANGES[CUSTOM_FONT_SCOPE] || '';
             var css = [];
-
             // Weight-specific faces via full + PostScript names (the static-TTF naming
             // convention Vazirmatn and most families follow). A missing name just makes
             // local() fail and the browser synthesize from the closest weight.
             [['', 'Regular', '400'], [' Medium', 'Medium', '500'],
              [' SemiBold', 'SemiBold', '600'], [' Bold', 'Bold', '700']].forEach(function(w) {
-                css.push('@font-face{font-family:"' + FAM + '";src:local("' + CUSTOM_FONT + w[0] +
+                css.push('@font-face{font-family:"' + CUSTOM_FAM + '";src:local("' + CUSTOM_FONT + w[0] +
                     '"),local("' + CUSTOM_FONT + '-' + w[1] + '");font-weight:' + w[2] +
                     (range ? ';unicode-range:' + range : '') + '}');
             });
+            return css;
+        }
+
+        // Writes the shadow sheet and keeps it last in the document. It goes after
+        // <body>, not into <head>: claude.ai loads its CSS via <link>s inside <body>,
+        // which would otherwise follow us in document order and win ties.
+        function writeCustomFontSheet(text) {
+            var el = document.getElementById(CUSTOM_FONT_STYLE_ID);
+            if (!el) {
+                el = document.createElement('style');
+                el.id = CUSTOM_FONT_STYLE_ID;
+            }
+            var root = document.documentElement;
+            if (el.textContent !== text || el.parentNode !== root || el.nextSibling) {
+                el.textContent = text;
+                root.appendChild(el);
+            }
+        }
+
+        // placement 'settings': the font becomes what Claude's own "System" font
+        // choice shows (Settings > Appearance > Interface font; Response font follows
+        // with "Match interface"). Every font choice other than Anthropic Sans sets
+        // <html data-font="system">, whose sans stack is var(--cds-font-system); so
+        // only that one variable is redefined, with the scoped family in front of
+        // Claude's own system stack. Claude's menus keep working: picking anything
+        // else turns the font off. If Claude renames the variable this does nothing.
+        // The label of the "System" entry gains the font name via ::after (CSS only,
+        // no React-owned text is touched). !important + html:root:root beat
+        // html[data-cjk-order], which redefines the variable on <html>.
+        function injectCustomFontSlot() {
+            if (!CUSTOM_FONT || !document.documentElement) return;
+            var root = document.documentElement;
+            // Read Claude's own stack with our sheet switched off, or re-runs would
+            // read back our override (and miss Claude's CSS arriving late).
+            var own = document.getElementById(CUSTOM_FONT_STYLE_ID);
+            var sys = '';
+            try {
+                if (own && own.sheet) own.sheet.disabled = true;
+                sys = getComputedStyle(root).getPropertyValue('--cds-font-system') || '';
+            } catch (e) {
+            } finally {
+                try { if (own && own.sheet) own.sheet.disabled = false; } catch (e) {}
+            }
+            sys = sys.trim();
+            if (!sys || sys.indexOf(CUSTOM_FAM) !== -1 || /[{};]/.test(sys)) {
+                sys = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+            }
+            var css = customFontFaces();
+            css.push('html:root:root,html:root:root[data-cjk-order]{--cds-font-system:"' + CUSTOM_FAM + '",' + sys + ' !important}');
+            // "System" entry of the font menus (item and closed button): rendered as
+            // <span class="block truncate" style="font-family: var(--font-system)">.
+            css.push('span.truncate[style*="var(--font-system)"]::after{content:" \\00b7  ' + CUSTOM_FONT + '"}');
+            writeCustomFontSheet(css.join(''));
+        }
+
+        function injectCustomFont() {
+            if (!CUSTOM_FONT || !document.head || !document.body) return;
+            var FAM = CUSTOM_FAM;
+            var css = customFontFaces();
 
             // Baseline for text that gets its stack purely by inheritance from <body>.
             // Strip our own family before re-reading, or re-runs would stack it up.
@@ -263,37 +319,26 @@
             }
             for (var si = 0; si < document.styleSheets.length; si++) {
                 var sheet = document.styleSheets[si];
-                if (sheet.ownerNode && sheet.ownerNode.id === 'claude-rtl-custom-font') continue;
+                if (sheet.ownerNode && sheet.ownerNode.id === CUSTOM_FONT_STYLE_ID) continue;
                 var rules;
                 try { rules = sheet.cssRules; } catch (e) { continue; } // cross-origin
                 if (rules) scanRules(rules, '', '');
             }
 
-            var text = css.join('');
-            var el = document.getElementById('claude-rtl-custom-font');
-            if (!el) {
-                el = document.createElement('style');
-                el.id = 'claude-rtl-custom-font';
-            }
-            // (Re-)append so the shadow sheet stays behind late-loaded chunk CSS. It goes
-            // after <body>, not into <head>: claude.ai loads its CSS via <link>s inside
-            // <body>, which would otherwise follow us in document order and win ties.
-            var root = document.documentElement;
-            if (el.textContent !== text || el.parentNode !== root || el.nextSibling) {
-                el.textContent = text;
-                root.appendChild(el);
-            }
+            // (Re-)append so the shadow sheet stays behind late-loaded chunk CSS.
+            writeCustomFontSheet(css.join(''));
         }
 
         function init() {
             if (RTL_TEXT) injectStyles();
             if (CUSTOM_FONT) {
-                injectCustomFont();
+                var applyFont = CUSTOM_FONT_PLACEMENT === 'settings' ? injectCustomFontSlot : injectCustomFont;
+                applyFont();
                 // The SPA's stylesheets stream in after DOMContentLoaded; re-scan on a
                 // tapering schedule instead of observing (cheap, self-terminating).
-                [1500, 4000, 10000, 25000].forEach(function(d) { setTimeout(injectCustomFont, d); });
+                [1500, 4000, 10000, 25000].forEach(function(d) { setTimeout(applyFont, d); });
                 if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
-                    document.fonts.ready.then(function() { injectCustomFont(); });
+                    document.fonts.ready.then(function() { applyFont(); });
                 }
             }
             if (!RTL_TEXT) return;

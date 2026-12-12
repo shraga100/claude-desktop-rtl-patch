@@ -151,6 +151,7 @@ if ($content.Length -gt 0 -and $content[0] -eq [char]0xFEFF) { $content = $conte
 [System.IO.File]::WriteAllText($TmpFile, $content, [System.Text.UTF8Encoding]::new($true))
 
 Write-Host "Patch verified ($($patchBytes.Length) bytes). Elevating..." -ForegroundColor Green
+Write-Host "Approve the Windows prompt; the patcher window then opens on its own." -ForegroundColor Cyan
 
 # Hand the elevated patch.ps1 the pubkey blob we just verified against, as a
 # -TrustedPubKey PARAMETER. patch.ps1 uses it to pin the trust anchor for the
@@ -161,6 +162,10 @@ Write-Host "Patch verified ($($patchBytes.Length) bytes). Elevating..." -Foregro
 # re-download install.ps1 itself) also avoids a TOCTOU window where the repo
 # could change between our verify and patch.ps1's pin.
 
-# Same launch line as the original installer -- nothing user-facing has changed.
-# -NoExit keeps the elevated window open so the user can read the patch log.
-Start-Process -FilePath PowerShell.exe -Verb RunAs -ArgumentList "-NoProfile -NoExit -ExecutionPolicy Bypass -File `"$TmpFile`" -TrustedPubKey `"$ExpectedPubKey`""
+# -NoExit keeps the elevated console open when the text menu is used; with the
+# patcher window, patch.ps1 hides the console and closes it at the end.
+# -Command rather than -File: the console can then say what it is waiting for before
+# PowerShell loads patch.ps1, which is when Windows scans the file (the slow part).
+$QuotedFile = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($TmpFile)
+$Launch = "Write-Host ''; Write-Host '  Opening the patcher window, please wait...' -ForegroundColor Cyan; Write-Host '  The first time can take up to half a minute, while Windows checks the file.' -ForegroundColor Gray; & '$QuotedFile' -TrustedPubKey '$ExpectedPubKey'"
+Start-Process -FilePath PowerShell.exe -Verb RunAs -ArgumentList "-NoProfile -NoExit -ExecutionPolicy Bypass -Command `"$Launch`""

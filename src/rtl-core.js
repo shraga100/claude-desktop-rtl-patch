@@ -108,6 +108,13 @@ function textDir(text, isRtlNow) {
     return rtlShare(text) > (isRtlNow ? RTL_SHARE_KEEP : RTL_SHARE) ? 'rtl' : 'ltr';
 }
 
+// Whether some lines read RTL and others LTR. Judged like whole blocks, so a Hebrew
+// line that merely opens in Latin ("React <Hebrew>") does not count as an LTR one.
+function hasMixedLines(text) {
+    var dirs = text.split('\n').map(function(line) { return textDir(line); });
+    return dirs.indexOf('rtl') !== -1 && dirs.indexOf('ltr') !== -1;
+}
+
 // Classify a table cell's direction. A cell is RTL if it *contains* any RTL char
 // (header labels often start with a Latin term yet belong to a Hebrew column, so
 // first-strong is too weak here). Neutral cells return null so they don't sway
@@ -148,6 +155,7 @@ if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
         RTL_RANGES: RTL_RANGES,
         isRTL: isRTL,
+        hasMixedLines: hasMixedLines,
         hasRTL: hasRTL,
         firstStrong: firstStrong,
         rtlShare: rtlShare,
