@@ -137,8 +137,8 @@ test('placement placeholder: exactly once, safe to chain with the other two', ()
 });
 
 // Runs the payload with -Rtl off and captures the custom-font sheet text.
-function runFont(placement, sysStack) {
-    let code = assemble().replace(NAME_PLACEHOLDER, 'Heebo').replace(SCOPE_PLACEHOLDER, 'hebrew')
+function runFont(placement, sysStack, font = 'Heebo', scope = 'hebrew') {
+    let code = assemble().replace(NAME_PLACEHOLDER, font).replace(SCOPE_PLACEHOLDER, scope)
         .replace("'__RTL_TEXT_MODE__'", "'off'");
     if (placement !== null) code = code.replace(PLACEMENT_PLACEHOLDER, placement);
     const sheets = {};
@@ -148,7 +148,7 @@ function runFont(placement, sysStack) {
         appendChild(s) { s.parentNode = root; s.nextSibling = null; sheets[s.id] = s; }
     });
     const document = {
-        readyState: 'complete', fonts: null, styleSheets: [], documentElement: root,
+        readyState: 'complete', fonts: { add() {} }, styleSheets: [], documentElement: root,
         head: Object.assign(el(), { appendChild(s) { sheets[s.id] = s; } }),
         body: el(),
         createElement: () => el(),
@@ -157,7 +157,9 @@ function runFont(placement, sysStack) {
         addEventListener() {}
     };
     const reads = [];
-    const ctx = { document, console: { error() {}, warn() {}, log() {} }, setTimeout() { return 1; }, clearTimeout() {},
+    const faces = [];
+    function FontFace(family, src, opts) { faces.push({ family, src, opts }); this.load = () => Promise.resolve(this); }
+    const ctx = { document, FontFace, console: { error() {}, warn() {}, log() {} }, setTimeout() { return 1; }, clearTimeout() {},
         MutationObserver: function () { this.observe = () => {}; }, Set, Map, Date, Math, RegExp,
         getComputedStyle: (node) => ({
             fontFamily: 'anthropic-sans, sans-serif',
@@ -170,17 +172,30 @@ function runFont(placement, sysStack) {
     ctx.window = ctx;
     vm.runInNewContext(code, ctx);
     const s = sheets['claude-rtl-custom-font'];
-    return { text: s ? s.textContent : '', reads };
+    // Plain copies: deepStrictEqual compares prototypes, and these come from the vm.
+    return { text: s ? s.textContent : '', reads, faces: JSON.parse(JSON.stringify(faces)) };
 }
 
 test("placement 'settings': only --cds-font-system is redefined, System entry is labelled", () => {
-    const { text, reads } = runFont('settings', ' ui-sans-serif, system-ui, "Segoe UI", sans-serif');
-    assert.match(text, /@font-face\{font-family:"claude-rtl-custom";src:local\("Heebo"\)/);
-    assert.match(text, /unicode-range:U\+0590-05FF,U\+FB1D-FB4F/, 'scope still applies');
+    const { text, reads, faces } = runFont('settings', ' ui-sans-serif, system-ui, "Segoe UI", sans-serif');
+    assert.ok(faces.every(f => f.family === 'claude-rtl-custom' && f.opts.unicodeRange === 'U+0590-05FF,U+FB1D-FB4F'), 'scope still applies');
+    assert.doesNotMatch(text, /@font-face/, 'faces are added only once they load');
     assert.ok(text.includes('html:root:root,html:root:root[data-cjk-order]{--cds-font-system:"claude-rtl-custom",ui-sans-serif, system-ui, "Segoe UI", sans-serif !important}'), text);
     assert.ok(text.includes('span.truncate[style*="var(--font-system)"]::after{content:" \\00b7  Heebo"}'), 'label');
     assert.doesNotMatch(text, /(^|\})body\{font-family/, 'no global body override');
     assert.ok(reads.length > 0 && reads.every(r => r.name === '--cds-font-system'), 'reads only the system stack');
+});
+
+test('font faces: full and PostScript names, with and without spaces, one face per weight', () => {
+    for (const place of ['settings', 'everywhere']) {
+        const { faces } = runFont(place, 'ui-sans-serif', 'Asimon AAA', 'all');
+        assert.deepStrictEqual(faces.map(f => f.opts.weight), ['100', '200', '300', '400', '500', '600', '700', '800', '900'], place);
+        assert.strictEqual(faces[3].src, 'local("Asimon AAA"),local("Asimon AAA Regular"),local("Asimon AAA-Regular"),local("AsimonAAA-Regular"),local("AsimonAAA")');
+        assert.strictEqual(faces[6].src, 'local("Asimon AAA Bold"),local("Asimon AAA-Bold"),local("AsimonAAA-Bold")');
+        assert.ok(faces.every(f => !('unicodeRange' in f.opts)), "scope 'all' has no range");
+    }
+    const one = runFont('settings', '', 'Heebo').faces;
+    assert.strictEqual(one[3].src, 'local("Heebo"),local("Heebo Regular"),local("Heebo-Regular")', 'no duplicates');
 });
 
 test("placement 'settings': falls back to a plain stack when Claude's is missing or ours", () => {

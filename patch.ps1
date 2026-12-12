@@ -452,7 +452,7 @@ function majorityDir(dirs) {
         }
 
         // Route glyphs in CUSTOM_FONT_SCOPE to CUSTOM_FONT without touching any other
-        // script. @font-face + local() (+ unicode-range for the script-limited scopes)
+        // script. Font faces from local() (+ unicode-range for the script-limited scopes)
         // defines a scoped family that silently no-ops when the font isn't installed.
         // To win over claude.ai's own stacks WITHOUT overriding its font variables
         // (fragile; the reason PR #19's approach was rejected), every same-origin
@@ -462,8 +462,27 @@ function majorityDir(dirs) {
         var CUSTOM_FAM = 'claude-rtl-custom';
         var CUSTOM_FONT_STYLE_ID = 'claude-rtl-custom-font';
 
-        // The scoped family: @font-face rules named CUSTOM_FAM, one per weight.
-        function customFontFaces() {
+        // The scoped family: one CUSTOM_FAM face per weight the font really has.
+        // local() matches a font's full or PostScript name, never its family name, and
+        // the names vary: "Heebo Bold", "Heebo-Bold", or no spaces at all ("Asimon AAA"
+        // is installed as AsimonAAA and AsimonAAA-Bold). Only faces that load are
+        // added: a declared weight whose local() fails makes Chromium drop to the next
+        // family in the stack, while an absent one uses the closest weight (and a
+        // synthetic bold).
+        var CUSTOM_FONT_WEIGHTS = [['Thin', 100], ['ExtraLight', 200], ['Light', 300],
+            ['Regular', 400], ['Medium', 500], ['SemiBold', 600], ['Bold', 700],
+            ['ExtraBold', 800], ['Black', 900]];
+        function customFontSrc(weight) {
+            var bare = CUSTOM_FONT.replace(/ /g, '');
+            var names = [CUSTOM_FONT + ' ' + weight, CUSTOM_FONT + '-' + weight, bare + '-' + weight];
+            if (weight === 'Regular') names = [CUSTOM_FONT].concat(names, bare);
+            return names.filter(function(n, i) { return names.indexOf(n) === i; })
+                .map(function(n) { return 'local("' + n + '")'; }).join(',');
+        }
+        var customFontAdded = false;
+        function addCustomFontFaces() {
+            if (customFontAdded || typeof FontFace === 'undefined' || !document.fonts) return;
+            customFontAdded = true;
             var RANGES = {
                 arabic: 'U+0600-06FF,U+0750-077F,U+08A0-08FF,U+FB50-FDFF,U+FE70-FEFF',
                 hebrew: 'U+0590-05FF,U+FB1D-FB4F'
@@ -471,17 +490,14 @@ function majorityDir(dirs) {
             // 'all' (or anything unknown) -> no unicode-range: the face covers every
             // glyph the font supplies; glyphs it lacks fall through to the next family.
             var range = RANGES[CUSTOM_FONT_SCOPE] || '';
-            var css = [];
-            // Weight-specific faces via full + PostScript names (the static-TTF naming
-            // convention Vazirmatn and most families follow). A missing name just makes
-            // local() fail and the browser synthesize from the closest weight.
-            [['', 'Regular', '400'], [' Medium', 'Medium', '500'],
-             [' SemiBold', 'SemiBold', '600'], [' Bold', 'Bold', '700']].forEach(function(w) {
-                css.push('@font-face{font-family:"' + CUSTOM_FAM + '";src:local("' + CUSTOM_FONT + w[0] +
-                    '"),local("' + CUSTOM_FONT + '-' + w[1] + '");font-weight:' + w[2] +
-                    (range ? ';unicode-range:' + range : '') + '}');
+            CUSTOM_FONT_WEIGHTS.forEach(function(w) {
+                var opts = { weight: String(w[1]) };
+                if (range) opts.unicodeRange = range;
+                try {
+                    new FontFace(CUSTOM_FAM, customFontSrc(w[0]), opts).load().then(
+                        function(face) { document.fonts.add(face); }, function() {});
+                } catch (e) {}
             });
-            return css;
         }
 
         // Writes the shadow sheet and keeps it last in the document. It goes after
@@ -528,7 +544,8 @@ function majorityDir(dirs) {
             if (!sys || sys.indexOf(CUSTOM_FAM) !== -1 || /[{};]/.test(sys)) {
                 sys = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
             }
-            var css = customFontFaces();
+            addCustomFontFaces();
+            var css = [];
             css.push('html:root:root,html:root:root[data-cjk-order]{--cds-font-system:"' + CUSTOM_FAM + '",' + sys + ' !important}');
             // "System" entry of the font menus (item and closed button): rendered as
             // <span class="block truncate" style="font-family: var(--font-system)">.
@@ -539,7 +556,8 @@ function majorityDir(dirs) {
         function injectCustomFont() {
             if (!CUSTOM_FONT || !document.head || !document.body) return;
             var FAM = CUSTOM_FAM;
-            var css = customFontFaces();
+            addCustomFontFaces();
+            var css = [];
 
             // Baseline for text that gets its stack purely by inheritance from <body>.
             // Strip our own family before re-reading, or re-runs would stack it up.
