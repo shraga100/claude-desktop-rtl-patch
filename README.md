@@ -1,4 +1,4 @@
-# ממשק עברי ל-Claude
+# ממשק עברי לקלוד
 
 תוסף ל-Chrome שמעביר את **כל הממשק של claude.ai לעברית**: תפריטים, כפתורים, הגדרות והודעות, מימין לשמאל.
 
@@ -16,6 +16,19 @@ Anthropic כבר תרגמה את ממשק claude.ai לעברית. קובץ הת�
 2. **במצב "עברית אוטומטית"** הוא גם בוחר עברית כשפת הממשק לפני שהאתר נטען, כך שהאתר נפתח ישר בעברית.
 
 התוסף לא כולל שום תרגום משלו, ולא משנה טקסטים בדף. הוא לא שולח מידע לשום מקום.
+
+### תיקון כיוון הטקסט בשיחות
+
+Claude קובע את הכיוון של כל פסקה, רשימה וטבלה לפי האות הראשונה. לכן `React היא ספרייה...`, רשימה שהפריט הראשון שלה באנגלית, או טבלה שהכותרת הראשונה שלה `API`, מוצגות משמאל לימין גם כשכל השאר בעברית. `src/rtl.js` מתקן רק את הבלוקים האלה:
+
+- **פסקה, כותרת או ציטוט:** מימין לשמאל כשיותר מ-40% מהאותיות עבריות, או כשהפתיח הוא כתובת או שם קובץ.
+- **רשימה:** לפי רוב הפריטים. פריט באנגלית שומר על התבליט בצד ימין.
+- **טבלה:** העמודות מתהפכות כשרוב הכותרות בעברית.
+- **שורות בשתי שפות באותה פסקה:** כל שורה לצד שלה.
+
+הוא לא נוגע במה ש-Claude כבר הציג מימין לשמאל, לא משנה טקסט (רק מאפיינים), ולא פועל בתיבת הכתיבה, בקוד ובנוסחאות. המנוע הגיע מ-[claude-desktop-rtl-patch](https://github.com/shraga100/claude-desktop-rtl-patch).
+
+המתג "תיקון עברית שנפתחת באנגלית" בחלון התוסף מדליק ומכבה אותו, מיד ובלי רענון. הוא דלוק כברירת מחדל, ועובד גם כשהממשק באנגלית.
 
 ## התקנה (גרסת פיתוח)
 
@@ -40,7 +53,7 @@ Anthropic כבר תרגמה את ממשק claude.ai לעברית. קובץ הת�
 - **חזרה לאנגלית:** בחרו "כבוי" בחלון התוסף, או בחרו English בבורר השפות של Claude במצב "רק להוסיף לרשימה". הסרת התוסף מחזירה את האתר לאנגלית בטעינה הבאה.
 - **אם Anthropic תשנה את האתר**, התוסף לא מוסיף עברית אם קובץ התרגום העברי לא מופיע בדף, ובכל שגיאה הוא מחזיר את התגובה המקורית בלי שינוי. במקרה הגרוע האתר פשוט יופיע באנגלית.
 - תשובות של Claude עצמו לא מושפעות. Claude עונה בשפה שבה כותבים לו.
-- **כיוון הטקסט בתוך השיחה** נקבע על ידי claude.ai עצמו, לכל פסקה לפי התו הראשון שלה, ולא על ידי התוסף. זה עובד טוב ברוב המקרים, ונשבר ברשימות ובשורות שמתחילות במילה באנגלית. ראו [השוואה מול RTL Responder](docs/rtl-comparison.md).
+- **תיבת הכתיבה:** Claude קובע שם את הכיוון לכל שורה לפי האות הראשונה, והתוסף לא מתערב. שורה כמו `Claude Code הוא כלי...` תישאר משמאל לימין בזמן ההקלדה, ותוצג נכון אחרי השליחה. ראו [המדידות](docs/rtl-comparison.md).
 - ערבית ואורדו מוסתרות באותו אופן. כרגע התוסף פותח רק עברית.
 
 ## מבנה הפרויקט
@@ -49,6 +62,7 @@ Anthropic כבר תרגמה את ממשק claude.ai לעברית. קובץ הת�
 manifest.json          MV3, הרשאה אחת: storage
 src/main-world.js      רץ בעולם של הדף ב-document_start: עוטף fetch ו-XHR של ה-bootstrap
 src/bridge.js          מעביר את המצב מ-chrome.storage לדף (localStorage)
+src/rtl.js, rtl.css    תיקון כיוון לעברית שנפתחת באנגלית
 popup/                 חלון ההגדרות (בגופן Heebo, מצורף לתוסף)
 icons/                 אייקונים (נוצרים עם tools/make-icons.py)
 test/                  בדיקות יחידה (Node), ובדיקת החבילה המכווצת (dist.check.js)
@@ -99,9 +113,11 @@ git push origin v1.0.0
 
 **How it works.** Anthropic already ships a complete, official Hebrew UI catalog on claude.ai (about 50,000 strings, the same as German) and full RTL support. Hebrew is only missing from the remote "released locales" list that the app receives in its `app_start` bootstrap. A MAIN-world content script, injected at `document_start`, wraps `fetch` (and XHR, as a fallback) for that one request and adds `"he"` to the list. It finds the list by shape (an array containing `en-US` and `de-DE`), never by a hard-coded hash, and only if the page's `meta[name="i18n-catalogs"]` lists a `he` catalog. In "auto" mode it also sets Claude's own `localStorage['spa:locale']` to `he` before the app boots, and overrides an explicit account locale in the bootstrap so Hebrew wins. Any error returns the original response untouched, so a site change degrades to English.
 
+**Text direction.** Claude directs each block by its first strong letter, so Hebrew paragraphs, lists and tables that open with a Latin word come out left to right. `src/rtl.js` (ported from claude-desktop-rtl-patch) corrects only those, judging by the whole block, and writes only attributes. It never touches blocks Claude got right, the message box, code or math. On by default; a popup switch turns it off live, independently of the interface language.
+
 **Limits.** The server rejects `he` as an account locale (`PUT /api/account_profile {"locale":"he"}` returns 400), and the picker only switches the UI after that save succeeds. So the extension answers that one request in the page: it reads the profile (GET) and hands it back with `locale: "he"`, never sending the change. The choice lives in the browser only and the account is never changed. Once Hebrew is picked in "list only" mode, an explicit account locale in the bootstrap is overridden too, as in "auto". A browser whose first language is Hebrew gets Hebrew automatically once it is unlocked. To go back to English, pick "Off" in the popup; the extension restores the previous `spa:locale`.
 
-**Privacy.** No data leaves the browser. The only permission is `storage` (for the mode); the content scripts run on `https://claude.ai/*` only. Nothing is collected, sent or shared.
+**Privacy.** No data leaves the browser. The only permission is `storage` (for the two settings); the content scripts run on `https://claude.ai/*` only. Nothing is collected, sent or shared.
 
 **Develop.** Load unpacked from `chrome://extensions`. Run `npm test` (Node 20+). Store build: `npm ci && npm run build && npm run test:dist` gives a fully minified `dist/claude-hebrew-unlock-<version>.zip`; the GitHub Action builds the same ZIP on every push and attaches it to a Release for every `v*` tag.
 

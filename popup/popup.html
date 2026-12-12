@@ -2,13 +2,13 @@
 <html lang="he" dir="rtl">
 <head>
   <meta charset="utf-8">
-  <title>Claude עברית</title>
+  <title>קלוד בעברית</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
   <header>
     <img src="../icons/icon-48.png" alt="" width="32" height="32">
-    <h1>Claude עברית</h1>
+    <h1>קלוד בעברית</h1>
   </header>
 
   <fieldset id="modes">
@@ -39,12 +39,24 @@
     </label>
   </fieldset>
 
+  <fieldset id="direction">
+    <legend>כיוון הטקסט בשיחות</legend>
+
+    <label class="option">
+      <input type="checkbox" role="switch" id="rtl-fix">
+      <span>
+        <strong>תיקון עברית שנפתחת באנגלית</strong>
+        <small>פסקאות, רשימות וטבלאות בעברית שמתחילות במילה באנגלית יוצגו מימין לשמאל. עובד גם כשהממשק באנגלית.</small>
+      </span>
+    </label>
+  </fieldset>
+
   <p id="status" role="status" aria-live="polite"></p>
 
   <p class="note">
     התרגום הוא התרגום הרשמי של Anthropic, שכבר נמצא ב-claude.ai ורק מוסתר.
     התוסף לא שולח שום מידע לשום מקום ולא משנה דבר בחשבון שלכם.
-    לשוניות claude.ai פתוחות נטענות מחדש אוטומטית כשמשנים את ההגדרה.
+    לשוניות claude.ai פתוחות נטענות מחדש אוטומטית כשמשנים את שפת הממשק.
   </p>
 
   <script src="popup.js"></script>

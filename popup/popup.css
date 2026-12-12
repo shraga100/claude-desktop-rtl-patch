@@ -69,6 +69,10 @@ fieldset {
   gap: 6px;
 }
 
+fieldset + fieldset {
+  margin-top: 12px;
+}
+
 legend {
   padding: 0;
   margin-bottom: 6px;

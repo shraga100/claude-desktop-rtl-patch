@@ -1,7 +1,7 @@
 'use strict';
 
-// Checks the built package (run `npm run build` first): the minified main-world.js passes
-// the same unit tests as the source, and the ZIP holds exactly the files the extension needs.
+// Checks the built package (run `npm run build` first): the minified scripts pass the
+// same unit tests as the source, and the ZIP holds exactly the files the extension needs.
 
 const path = require('node:path');
 const fs = require('node:fs');
@@ -18,6 +18,8 @@ if (!fs.existsSync(ZIP)) throw new Error(`Build first: ${ZIP} not found`);
 
 process.env.CHU_CORE = path.join(OUT, 'src', 'main-world.js');
 require('./main-world.test.js');
+process.env.CHU_RTL = path.join(OUT, 'src', 'rtl.js');
+require('./rtl.test.js');
 
 test('dist: the ZIP holds only runtime files, with forward-slash paths', () => {
   const entries = Object.keys(unzipSync(fs.readFileSync(ZIP)));
@@ -34,7 +36,7 @@ test('dist: the zipped manifest is valid and keeps the source settings', () => {
   const built = JSON.parse(strFromU8(zip['manifest.json']));
   const source = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
   assert.deepEqual(built, source);
-  for (const cs of built.content_scripts) for (const f of cs.js) assert.ok(zip[f], `missing ${f}`);
+  for (const cs of built.content_scripts) for (const f of [...cs.js, ...(cs.css || [])]) assert.ok(zip[f], `missing ${f}`);
   assert.ok(zip[built.action.default_popup], 'missing popup');
 });
 

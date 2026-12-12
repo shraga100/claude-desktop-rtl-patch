@@ -1,12 +1,13 @@
-# Chrome Web Store Listing — ממשק עברי ל-Claude (Hebrew UI for Claude)
+# Chrome Web Store Listing — ממשק עברי לקלוד
 
-> Last Updated: 2026-12-11
+> Last Updated: 2026-12-13
+> Store page: https://chromewebstore.google.com/detail/dcpanhgbmioblmipokegbmiipjmggapk (live: 1.0.1)
 
 ## Store Listing
 
 **Extension Name** [REQUIRED]
-ממשק עברי ל-Claude (Hebrew UI for Claude)
-<!-- 41 chars. Matches manifest.json "name". -->
+ממשק עברי לקלוד
+<!-- Matches manifest.json "name"; the store takes the name from the package. Hebrew only: mixed-direction names look broken on the store page. -->
 
 **Short Description** [REQUIRED]
 מעביר את כל הממשק של claude.ai לעברית: תפריטים, כפתורים והגדרות, בתרגום הרשמי של Anthropic ומימין לשמאל. לא רק RTL.
@@ -25,6 +26,7 @@
 • כל הממשק של claude.ai בעברית: סרגל הצד, ההגדרות, החלונות, ההודעות והכפתורים
 • תצוגה מלאה מימין לשמאל
 • תרגום רשמי ומקצועי, לא תרגום מכונה
+• תיקון כיוון בשיחות: פסקאות, רשימות וטבלאות בעברית שמתחילות במילה באנגלית מוצגות מימין לשמאל. אפשר לכבות בלחיצה
 • "עברית" מופיעה בבורר השפות של Claude, ליד שאר השפות
 
 שלושה מצבים, בלחיצה על סמל התוסף:
@@ -38,11 +40,11 @@
 3. רוצים לחזור לאנגלית? לוחצים על סמל התוסף ובוחרים "כבוי".
 
 פרטיות:
-התוסף לא אוסף ולא שולח שום מידע. אין שרת, אין אנליטיקה ואין קוד מרוחק. הוא פועל רק ב-claude.ai, ושומר בדפדפן הגדרה אחת: המצב שבחרתם. הוא לא משנה דבר בחשבון Claude שלכם.
+התוסף לא אוסף ולא שולח שום מידע. אין שרת, אין אנליטיקה ואין קוד מרוחק. הוא פועל רק ב-claude.ai, ושומר בדפדפן רק את שתי ההגדרות שבחרתם. כיוון הטקסט נבדק בתוך הדף, והטקסט לא נשמר ולא נשלח. הוא לא משנה דבר בחשבון Claude שלכם.
 
 טוב לדעת:
 • הבחירה בעברית נשמרת בדפדפן הזה בלבד. באפליקציות של Claude לטלפון ולמחשב השפה לא משתנה.
-• התוסף משנה את שפת הממשק, לא את התשובות. Claude עונה בשפה שבה כותבים לו.
+• התוסף משנה את שפת הממשק ואת כיוון הטקסט, לא את תוכן התשובות. Claude עונה בשפה שבה כותבים לו.
 
 תוסף לא רשמי. אינו קשור ל-Anthropic. Claude הוא סימן מסחרי של Anthropic.
 ---
@@ -59,6 +61,7 @@ What you get:
 • The whole claude.ai interface in Hebrew: sidebar, settings, dialogs, notifications and buttons
 • Full right-to-left layout
 • The official, professional translation, not machine translation
+• Text direction fix in chats: Hebrew paragraphs, lists and tables that open with an English word are shown right to left. One click turns it off
 • "עברית" listed in Claude's own language picker
 
 Three modes, from the toolbar icon:
@@ -66,9 +69,9 @@ Three modes, from the toolbar icon:
 • Add to the language list only: choose Hebrew yourself in the account menu → Language
 • Off: claude.ai returns to the language it was in before
 
-Privacy: the extension collects and sends nothing. No server, no analytics, no remote code. It runs only on claude.ai and stores a single setting in your browser. It never changes your Claude account.
+Privacy: the extension collects and sends nothing. No server, no analytics, no remote code. It runs only on claude.ai and stores only your two settings in your browser. Text direction is checked inside the page; the text is never stored or sent. It never changes your Claude account.
 
-Good to know: the Hebrew choice lives in this browser only; Claude's phone and desktop apps are not affected. The extension changes the interface language, not Claude's answers.
+Good to know: the Hebrew choice lives in this browser only; Claude's phone and desktop apps are not affected. The extension changes the interface language and text direction, not the content of Claude's answers.
 
 Unofficial; not affiliated with Anthropic. Claude is a trademark of Anthropic.
 ---
@@ -78,7 +81,7 @@ Productivity
 <!-- Alternative: Accessibility (language access). Productivity fits how users find Claude tools. -->
 
 **Single Purpose** [REQUIRED]
-Displays the claude.ai interface in Hebrew by enabling the Hebrew language that claude.ai already includes but hides from its language list.
+Makes claude.ai readable in Hebrew: it displays the interface in Hebrew, using the Hebrew language that claude.ai already includes but hides from its language list, and shows Hebrew text in conversations right to left.
 
 **Primary Language** [REQUIRED]
 Hebrew (עברית)
@@ -99,7 +102,7 @@ All images are 24-bit PNG without alpha, as the store requires.
 ### Screenshot Notes
 1. **Before / after**: the same claude.ai settings window in English and in Hebrew. Headline: "כל הממשק של Claude בעברית", with the tag "לא עוד תוסף RTL: הממשק עצמו מדבר עברית". This is the key message: a translated interface, not just text direction.
 2. **Language picker**: Claude's own "בחירת שפה" dialog with עברית selected among 36 languages.
-3. **Settings + popup**: the Hebrew settings window next to the extension popup with its three modes.
+3. **Settings + popup**: the Hebrew settings window next to the extension popup with its three modes and the text direction switch (updated for 1.1.0: upload the new file).
 
 Every screenshot is cropped to dialogs only, so it shows no chat titles, names or other personal data. Each carries "תוסף לא רשמי. אינו קשור ל-Anthropic."
 
@@ -109,8 +112,8 @@ Every screenshot is cropped to dialogs only, so it shows no chat titles, names o
 
 | Permission | Type | Justification |
 |------------|------|---------------|
-| `storage` | permissions | Saves the one setting the user picks in the popup (Hebrew automatically / add to the language list only / off), so the choice persists between visits. Nothing else is stored. |
-| `https://claude.ai/*` | content_scripts matches (host access) | The extension's only job is to change claude.ai's interface language. Its scripts run only on claude.ai: one adds Hebrew to the list of languages that the site loads at startup, selects it when the user asked for automatic Hebrew, and lets Claude's own language picker accept Hebrew (claude.ai's server cannot save Hebrew as the account language, so the extension answers that one save request inside the browser instead of sending it); the other passes the user's chosen mode from the popup to the page. They do not read or change conversations, and they run on no other site. |
+| `storage` | permissions | Saves the two settings the user picks in the popup (Hebrew automatically / add to the language list only / off, and the text direction fix on / off), so the choices persist between visits. Nothing else is stored. |
+| `https://claude.ai/*` | content_scripts matches (host access) | The extension's only job is to make claude.ai readable in Hebrew. Its scripts run only on claude.ai: one adds Hebrew to the list of languages that the site loads at startup, selects it when the user asked for automatic Hebrew, and lets Claude's own language picker accept Hebrew (claude.ai's server cannot save Hebrew as the account language, so the extension answers that one save request inside the browser instead of sending it); another passes the user's chosen mode from the popup to the page; the third checks, inside the page, whether a displayed paragraph, list or table is mostly Hebrew and marks it right to left, because claude.ai shows Hebrew that opens with an English word left to right. It does not change, store or send any text, and the user can turn it off. The scripts run on no other site. |
 
 **Remote code:** none. All code is in the package. No `eval`, no external scripts, no fonts or files from the web (the Heebo font is bundled).
 
@@ -132,7 +135,7 @@ Every screenshot is cropped to dialogs only, so it shows no chat titles, names o
 | User activity | No | No | — | No |
 | Website content | No | No | — | No |
 
-Notes for the reviewer: the extension reads claude.ai's own startup response inside the browser, only to add "he" to the list of available interface languages. Nothing from it is stored or sent. It writes claude.ai's own language preference (`spa:locale`) in the site's localStorage, and remembers the previous value so turning the extension off restores it. When the user picks Hebrew in claude.ai's language picker, the site tries to save it to the account and the server refuses Hebrew; the extension answers that request in the page with the user's own profile (read from claude.ai) marked as Hebrew. The change is never sent, and no data leaves the browser.
+Notes for the reviewer: to set text direction, the extension looks at the letters of text displayed on claude.ai, in memory only, and sets a direction attribute on the element; no text is stored or sent. The extension also reads claude.ai's own startup response inside the browser, only to add "he" to the list of available interface languages. Nothing from it is stored or sent. It writes claude.ai's own language preference (`spa:locale`) in the site's localStorage, and remembers the previous value so turning the extension off restores it. When the user picks Hebrew in claude.ai's language picker, the site tries to save it to the account and the server refuses Hebrew; the extension answers that request in the page with the user's own profile (read from claude.ai) marked as Hebrew. The change is never sent, and no data leaves the browser.
 
 ### Data Use Certification
 - [x] Data is NOT sold to third parties
@@ -167,16 +170,17 @@ Notes for the reviewer: the extension reads claude.ai's own startup response ins
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 1.0.1 | 2026-12-11 | Fix: picking עברית in Claude's language picker ("add to the language list only" mode) did nothing, because claude.ai's server refuses to save Hebrew to the account. The choice now works and survives reloads. | Draft |
+| 1.1.0 | 2026-12-13 | New: text direction fix in conversations. Hebrew paragraphs, lists and tables that open with an English word are shown right to left, with a switch in the popup (on by default). New name, in Hebrew only: ממשק עברי לקלוד. No new permissions. | Ready to upload |
+| 1.0.1 | 2026-12-11 | Fix: picking עברית in Claude's language picker ("add to the language list only" mode) did nothing, because claude.ai's server refuses to save Hebrew to the account. The choice now works and survives reloads. | Published |
 | 1.0.0 | 2026-12-11 | First version: Hebrew in Claude's language picker, automatic Hebrew mode, "list only" and "off" modes, popup in Heebo. Minified store build (41 KB ZIP) from a GitHub Action. | Draft |
 
 ## Review Notes
 
 ### Known Issues / Limitations
-- **Trademark:** the name uses "Claude" descriptively ("Hebrew UI for Claude"), and every image and both descriptions say the extension is unofficial and not affiliated with Anthropic. If a reviewer objects, a fallback name is "ממשק עברי לעוזר ה-AI".
+- **Trademark:** the name uses "קלוד" (Claude) descriptively ("Hebrew interface for Claude"), and every image and both descriptions say the extension is unofficial and not affiliated with Anthropic. If a reviewer objects, a fallback name is "ממשק עברי לעוזר ה-AI".
 - **Depends on claude.ai internals.** If Anthropic changes the startup response, the extension does nothing and the site stays in English (no errors, no broken page). If Anthropic releases Hebrew officially, the extension becomes unnecessary and harmless.
 - The server does not accept Hebrew as the account language, so the choice is per browser.
-- Claude's per-paragraph text direction is decided by claude.ai, not by this extension (see `docs/rtl-comparison.md`).
+- The direction fix corrects only Hebrew that claude.ai shows left to right. The message box keeps claude.ai's own per-line direction (see `docs/rtl-comparison.md`).
 
 ### Packaging
 Upload the ZIP from the GitHub Action: push a tag `v<version>` (equal to `manifest.json` "version") and take the ZIP from the Release it creates, or from the run's artifact on any push to main. Locally: `npm ci && npm run build && npm run test:dist` → `dist/claude-hebrew-unlock-<version>.zip`.
