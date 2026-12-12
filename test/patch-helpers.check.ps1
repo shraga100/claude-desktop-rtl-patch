@@ -565,7 +565,7 @@ try {
     foreach ($v in 'RtlFile', 'HebrewUiFile', 'ClaudeCodeHebrewFile', 'ForceEnLocaleFile', 'BrowserFpFile', 'CustomFontFile', 'CustomFontLegacy') {
         Set-Variable -Name $v -Scope Script -Value (Join-Path $guiRoot "$v.txt")
     }
-    $script:CustomFontNameRe  = '^[A-Za-z0-9][A-Za-z0-9 \-]{0,62}$'
+    $script:CustomFontNameRe  = '^[A-Za-z0-9][A-Za-z0-9 ._\-]{0,62}$'
     $script:CustomFontScopeRe = '^(all|arabic|hebrew)$'
     $script:CustomFontPlacementRe = '^(everywhere|settings)$'
     $script:Warned = @()

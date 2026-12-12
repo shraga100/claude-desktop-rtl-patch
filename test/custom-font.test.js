@@ -12,7 +12,7 @@ const vm = require('node:vm');
 const NAME_PLACEHOLDER = '__RTL_CUSTOM_FONT__';
 const SCOPE_PLACEHOLDER = '__RTL_CUSTOM_FONT_SCOPE__';
 // Mirror $script:CustomFontNameRe / $script:CustomFontScopeRe in patch.ps1 -- keep in sync.
-const FONT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 \-]{0,62}$/;
+const FONT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._\-]{0,62}$/;
 const FONT_SCOPE_RE = /^(all|arabic|hebrew)$/;
 
 const payload = fs.readFileSync(path.join(__dirname, '..', 'src', 'rtl-payload.js'), 'utf8');
@@ -104,11 +104,12 @@ test('scope unicode-ranges: arabic and hebrew mapped, all unmapped (no range)', 
 });
 
 test('font-name sanitizer admits real names, rejects literal-escape attempts', () => {
-    for (const good of ['Vazirmatn', 'Noto Naskh Arabic', 'IRANSansX', 'Scheherazade New', 'Heebo', 'Rubik']) {
+    for (const good of ['Vazirmatn', 'Noto Naskh Arabic', 'IRANSansX', 'Scheherazade New', 'Heebo', 'Rubik',
+        'Afek 1.4 AAA', 'EFT_Aderet']) {
         assert.ok(FONT_NAME_RE.test(good), good);
     }
     for (const bad of [
-        '', ' leading-space', 'a"),*{direction:ltr}', "x'ics",
+        '', ' leading-space', '.dot-first', '__RTL_CUSTOM_FONT__', 'a"),*{direction:ltr}', "x'ics",
         'back\\slash', 'semi;colon', 'a'.repeat(64), '<script>',
     ]) {
         assert.ok(!FONT_NAME_RE.test(bad), JSON.stringify(bad));

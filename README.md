@@ -182,7 +182,7 @@ When the font is switched on from Claude's settings (`-CustomFontPlacement setti
 - **Persistent:** the choice is saved (in `ProgramData\ClaudeRtlPatch`) and survives auto re-patches after Claude updates — set it once and forget it.
 - **Font only, without the text-direction fix:** switch the text direction (**A**) off, or add `-Rtl off`.
 - **Disable:** turn **Custom text font** off in the window (text menu: **B**, then `none`; parameter: `-CustomFont none`), then re-apply the patch.
-- Any family name of letters/digits/spaces/hyphens works, e.g. `"Noto Naskh Arabic"`.
+- Any family name of letters, digits, spaces, hyphens, dots and underscores works, e.g. `"Noto Naskh Arabic"` or `"EFT_Aderet"`.
 
 ---
 

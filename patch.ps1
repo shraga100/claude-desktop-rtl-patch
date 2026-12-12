@@ -2700,7 +2700,7 @@ $script:CustomFontStageKey = 'HKCU:\Software\ClaudeRtlPatch'
 # Letters/digits/spaces/hyphens only, max 63 chars: admits every real family name
 # while excluding quotes, backslashes and braces, so the name spliced into the JS
 # payload cannot escape the string literal it lands in.
-$script:CustomFontNameRe   = '^[A-Za-z0-9][A-Za-z0-9 \-]{0,62}$'
+$script:CustomFontNameRe   = '^[A-Za-z0-9][A-Za-z0-9 ._\-]{0,62}$'
 # The scope is spliced into the payload too, so it gets the same whitelisting.
 $script:CustomFontScopeRe  = '^(all|arabic|hebrew)$'
 $script:CustomFontScopeDesc = @{ all = 'all text'; arabic = 'Arabic/Persian text only'; hebrew = 'Hebrew text only' }
@@ -2797,7 +2797,7 @@ function Resolve-CustomFont {
             return @{ Name = ''; Scope = 'arabic'; Placement = 'everywhere' }
         }
         if ($name -notmatch $script:CustomFontNameRe) {
-            Write-Warn "Ignoring custom font '$name' ($src): only letters, digits, spaces and hyphens are allowed (max 63 chars)."
+            Write-Warn "Ignoring custom font '$name' ($src): only letters, digits, spaces, hyphens, dots and underscores are allowed (max 63 chars)."
             $name = $null
         }
     }
@@ -2853,7 +2853,7 @@ function Set-CustomFontMenu {
             return
         }
         if ($answer -notmatch $script:CustomFontNameRe) {
-            Write-Warn "Invalid name: only letters, digits, spaces and hyphens are allowed (max 63 chars). Try again."
+            Write-Warn "Invalid name: only letters, digits, spaces, hyphens, dots and underscores are allowed (max 63 chars). Try again."
             continue
         }
 
@@ -5920,7 +5920,7 @@ $PATCHER_GUI_STRINGS = @'
   "scopeAll": "All text",
   "scopeHebrew": "Hebrew text only",
   "scopeArabic": "Arabic and Persian text only",
-  "fontInvalid": "Use only English letters, digits, spaces and hyphens (up to 63).",
+  "fontInvalid": "Use only English letters, digits, spaces, hyphens, dots and underscores (up to 63).",
   "fontNotInstalled": "This font is not installed. It will show once you install it.",
   "fontEmpty": "Pick a font from the list or type its name.",
   "localeTitle": "Keep the window layout left-to-right",
@@ -6004,7 +6004,7 @@ $PATCHER_GUI_STRINGS = @'
   "scopeAll": "\u05db\u05dc \u05d4\u05d8\u05e7\u05e1\u05d8",
   "scopeHebrew": "\u05d8\u05e7\u05e1\u05d8 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d1\u05dc\u05d1\u05d3",
   "scopeArabic": "\u05d8\u05e7\u05e1\u05d8 \u05d1\u05e2\u05e8\u05d1\u05d9\u05ea \u05d5\u05d1\u05e4\u05e8\u05e1\u05d9\u05ea \u05d1\u05dc\u05d1\u05d3",
-  "fontInvalid": "\u05d0\u05e4\u05e9\u05e8 \u05dc\u05d4\u05e9\u05ea\u05de\u05e9 \u05e8\u05e7 \u05d1\u05d0\u05d5\u05ea\u05d9\u05d5\u05ea \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05e1\u05e4\u05e8\u05d5\u05ea, \u05e8\u05d5\u05d5\u05d7\u05d9\u05dd \u05d5\u05de\u05e7\u05e4\u05d9\u05dd (\u05e2\u05d3 63 \u05ea\u05d5\u05d5\u05d9\u05dd).",
+  "fontInvalid": "\u05d0\u05e4\u05e9\u05e8 \u05dc\u05d4\u05e9\u05ea\u05de\u05e9 \u05e8\u05e7 \u05d1\u05d0\u05d5\u05ea\u05d9\u05d5\u05ea \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05e1\u05e4\u05e8\u05d5\u05ea, \u05e8\u05d5\u05d5\u05d7\u05d9\u05dd, \u05de\u05e7\u05e4\u05d9\u05dd, \u05e0\u05e7\u05d5\u05d3\u05d5\u05ea \u05d5\u05e7\u05d5\u05d5\u05d9\u05dd \u05ea\u05d7\u05ea\u05d5\u05e0\u05d9\u05dd (\u05e2\u05d3 63 \u05ea\u05d5\u05d5\u05d9\u05dd).",
   "fontNotInstalled": "\u05d4\u05e4\u05d5\u05e0\u05d8 \u05d4\u05d6\u05d4 \u05dc\u05d0 \u05de\u05d5\u05ea\u05e7\u05df \u05d1\u05de\u05d7\u05e9\u05d1. \u05d4\u05d5\u05d0 \u05d9\u05d5\u05e6\u05d2 \u05d0\u05d7\u05e8\u05d9 \u05e9\u05ea\u05ea\u05e7\u05d9\u05e0\u05d5 \u05d0\u05d5\u05ea\u05d5.",
   "fontEmpty": "\u05d1\u05d7\u05e8\u05d5 \u05e4\u05d5\u05e0\u05d8 \u05de\u05d4\u05e8\u05e9\u05d9\u05de\u05d4 \u05d0\u05d5 \u05d4\u05e7\u05dc\u05d9\u05d3\u05d5 \u05d0\u05ea \u05e9\u05de\u05d5.",
   "localeTitle": "\u05e4\u05e8\u05d9\u05e1\u05ea \u05d7\u05dc\u05d5\u05df \u05de\u05e9\u05de\u05d0\u05dc \u05dc\u05d9\u05de\u05d9\u05df",
@@ -6094,8 +6094,8 @@ $PATCHER_GUI_LOG_HE = @'
 ["Ignoring font scope '{0}': must be 'all', 'arabic' or 'hebrew'.","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d4\u05d9\u05e7\u05e3 \u05d4\u05e4\u05d5\u05e0\u05d8 {0}. \u05d4\u05e2\u05e8\u05db\u05d9\u05dd \u05d4\u05d0\u05e4\u05e9\u05e8\u05d9\u05d9\u05dd: all, arabic \u05d0\u05d5 hebrew."],
 ["Ignoring font placement '{0}': must be 'everywhere' or 'settings'.","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d0\u05d5\u05e4\u05df \u05d4\u05d4\u05e4\u05e2\u05dc\u05d4 {0}. \u05d4\u05e2\u05e8\u05db\u05d9\u05dd \u05d4\u05d0\u05e4\u05e9\u05e8\u05d9\u05d9\u05dd: everywhere \u05d0\u05d5 settings."],
 ["Custom font disabled ('none'); persisted config cleared.","\u05d4\u05e4\u05d5\u05e0\u05d8 \u05d4\u05de\u05d5\u05ea\u05d0\u05dd \u05db\u05d5\u05d1\u05d4, \u05d5\u05d4\u05d4\u05d2\u05d3\u05e8\u05d4 \u05d4\u05e9\u05de\u05d5\u05e8\u05d4 \u05e0\u05de\u05d7\u05e7\u05d4."],
-["Ignoring custom font '{0}' ({1}): only letters, digits, spaces and hyphens are allowed (max 63 chars).","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d4\u05e4\u05d5\u05e0\u05d8 {0} ({1}). \u05de\u05d5\u05ea\u05e8 \u05dc\u05d4\u05e9\u05ea\u05de\u05e9 \u05e8\u05e7 \u05d1\u05d0\u05d5\u05ea\u05d9\u05d5\u05ea \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05e1\u05e4\u05e8\u05d5\u05ea, \u05e8\u05d5\u05d5\u05d7\u05d9\u05dd \u05d5\u05de\u05e7\u05e4\u05d9\u05dd, \u05e2\u05d3 63 \u05ea\u05d5\u05d5\u05d9\u05dd."],
-["Ignoring custom font '{0}': only letters, digits, spaces and hyphens are allowed (max 63 chars).","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d4\u05e4\u05d5\u05e0\u05d8 {0}. \u05de\u05d5\u05ea\u05e8 \u05dc\u05d4\u05e9\u05ea\u05de\u05e9 \u05e8\u05e7 \u05d1\u05d0\u05d5\u05ea\u05d9\u05d5\u05ea \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05e1\u05e4\u05e8\u05d5\u05ea, \u05e8\u05d5\u05d5\u05d7\u05d9\u05dd \u05d5\u05de\u05e7\u05e4\u05d9\u05dd, \u05e2\u05d3 63 \u05ea\u05d5\u05d5\u05d9\u05dd."],
+["Ignoring custom font '{0}' ({1}): only letters, digits, spaces, hyphens, dots and underscores are allowed (max 63 chars).","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d4\u05e4\u05d5\u05e0\u05d8 {0} ({1}). \u05de\u05d5\u05ea\u05e8 \u05dc\u05d4\u05e9\u05ea\u05de\u05e9 \u05e8\u05e7 \u05d1\u05d0\u05d5\u05ea\u05d9\u05d5\u05ea \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05e1\u05e4\u05e8\u05d5\u05ea, \u05e8\u05d5\u05d5\u05d7\u05d9\u05dd, \u05de\u05e7\u05e4\u05d9\u05dd, \u05e0\u05e7\u05d5\u05d3\u05d5\u05ea \u05d5\u05e7\u05d5\u05d5\u05d9\u05dd \u05ea\u05d7\u05ea\u05d5\u05e0\u05d9\u05dd, \u05e2\u05d3 63 \u05ea\u05d5\u05d5\u05d9\u05dd."],
+["Ignoring custom font '{0}': only letters, digits, spaces, hyphens, dots and underscores are allowed (max 63 chars).","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d4\u05e4\u05d5\u05e0\u05d8 {0}. \u05de\u05d5\u05ea\u05e8 \u05dc\u05d4\u05e9\u05ea\u05de\u05e9 \u05e8\u05e7 \u05d1\u05d0\u05d5\u05ea\u05d9\u05d5\u05ea \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05e1\u05e4\u05e8\u05d5\u05ea, \u05e8\u05d5\u05d5\u05d7\u05d9\u05dd, \u05de\u05e7\u05e4\u05d9\u05dd, \u05e0\u05e7\u05d5\u05d3\u05d5\u05ea \u05d5\u05e7\u05d5\u05d5\u05d9\u05dd \u05ea\u05d7\u05ea\u05d5\u05e0\u05d9\u05dd, \u05e2\u05d3 63 \u05ea\u05d5\u05d5\u05d9\u05dd."],
 ["Custom font '{0}' (scope: {1}, placement: {2}, {3}) persisted for future re-patches.","\u05d4\u05e4\u05d5\u05e0\u05d8 {0} \u05e0\u05e9\u05de\u05e8 \u05d2\u05dd \u05dc\u05d4\u05d7\u05dc\u05d5\u05ea \u05d4\u05d1\u05d0\u05d5\u05ea (\u05d4\u05d9\u05e7\u05e3: {1}, \u05d4\u05e4\u05e2\u05dc\u05d4: {2}, \u05de\u05e7\u05d5\u05e8: {3})."],
 ["Could not persist the custom font choice: {0}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05e9\u05de\u05d5\u05e8 \u05d0\u05ea \u05d1\u05d7\u05d9\u05e8\u05ea \u05d4\u05e4\u05d5\u05e0\u05d8: {0}"],
 ["Browser fingerprint fix enabled and persisted for future re-patches.","\u05de\u05e0\u05d9\u05e2\u05ea \u05d4\u05d7\u05e1\u05d9\u05de\u05d5\u05ea \u05d1\u05d3\u05e4\u05d3\u05e4\u05df \u05d4\u05de\u05d5\u05d1\u05e0\u05d4 \u05d4\u05d5\u05e4\u05e2\u05dc\u05d4 \u05d5\u05e0\u05e9\u05de\u05e8\u05d4 \u05d2\u05dd \u05dc\u05d4\u05d7\u05dc\u05d5\u05ea \u05d4\u05d1\u05d0\u05d5\u05ea."],
@@ -8345,7 +8345,7 @@ function Set-GuiSetting($c) {
             } elseif ($name -match $script:CustomFontNameRe) {
                 Save-CustomFontConfig $name $scope $place
             } else {
-                Write-Warn "Ignoring custom font '$name': only letters, digits, spaces and hyphens are allowed (max 63 chars)."
+                Write-Warn "Ignoring custom font '$name': only letters, digits, spaces, hyphens, dots and underscores are allowed (max 63 chars)."
             }
         }
     }
