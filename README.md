@@ -43,7 +43,7 @@ Auto-detects RTL text and aligns direction where it should, without breaking Eng
 - **Stays applied across updates** (optional), via a desktop shortcut or a background auto-updater.
 
 > [!NOTE]
-> On a Windows system whose display language is set to Hebrew/Arabic, Claude Desktop's entire window UI flips to RTL on its own. This is a pre-existing bug, not caused by the patch. It pushes the title-bar window controls (minimize / maximize / close) on top of Claude's own settings and navigation buttons, hiding them, and sends the preview window to the far left. The patch turns the native windows back to LTR, without affecting the direction of the chat text itself. From Claude 19 on, Claude also moves its own sidebar and title bar to the right. To keep those on the left, turn on **Keep the window layout left-to-right** ([details](#️-keep-the-layout-ltr-on-hebrewarabic-windows-optional)).
+> When Windows is set to Hebrew/Arabic, Claude 19 and later moves its own sidebar and title bar to the right, with or without the patch. To keep them on the left, turn on **Keep the window layout left-to-right** ([details](#️-keep-the-layout-ltr-on-hebrewarabic-windows-optional)).
 
 ---
 
@@ -285,7 +285,7 @@ If no Claude process is left and it still won't open, sign out of Windows and ba
 
 Claude Desktop is a **digitally signed** Electron app, so editing its UI code breaks the integrity checks. The patch works around this in three phases, all atomic, with automatic rollback on failure:
 
-**Phase 1, ASAR injection.** Claude's UI lives inside `app.asar`. A small Node helper embedded in the script ([`src/asar-patch.cjs`](src/asar-patch.cjs)) edits the archive in place of an extract/repack round trip: it prepends the RTL payload to the renderer files (and forces the window UI to LTR in the main process), copies every other file across unchanged, keeps native modules in `app.asar.unpacked` external, and verifies the per-file SHA-256 integrity records before and after. The script then computes the new header hash. The payload's detection logic lives in [`src/rtl-core.js`](src/rtl-core.js) (pure, unit-tested) plus [`src/rtl-payload.js`](src/rtl-payload.js) (DOM layer); `tools/build-payload.ps1` assembles them, together with the helper, into `patch.ps1`.
+**Phase 1, ASAR injection.** Claude's UI lives inside `app.asar`. A small Node helper embedded in the script ([`src/asar-patch.cjs`](src/asar-patch.cjs)) edits the archive in place of an extract/repack round trip: it prepends the RTL payload to the renderer files (and, for the options that need it, a small snippet to the main-process entry), copies every other file across unchanged, keeps native modules in `app.asar.unpacked` external, and verifies the per-file SHA-256 integrity records before and after. The script then computes the new header hash. The payload's detection logic lives in [`src/rtl-core.js`](src/rtl-core.js) (pure, unit-tested) plus [`src/rtl-payload.js`](src/rtl-payload.js) (DOM layer); `tools/build-payload.ps1` assembles them, together with the helper, into `patch.ps1`.
 
 **Phase 2, hash replacement in `claude.exe`.** The original ASAR hash is stored as an ASCII string inside `claude.exe`. The script does a byte-level search-and-replace to update it. If the format ever changes, it falls back to disabling the Electron integrity fuse.
 

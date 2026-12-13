@@ -723,34 +723,14 @@ function majorityDir(dirs) {
 // --- CLAUDE PATCH WELCOME BANNER END ---
 '@
 
-# Main-process snippet (NOT renderer): forces Chromium's UI direction to LTR, fixing
-# the native preview window jumping left and title-bar control placement on RTL OS
-# locales (Chromium otherwise draws native child windows with WS_EX_LAYOUTRTL).
-# Injected at the top of the main entry (index.pre.js) before app 'ready'. Kept tiny
-# and DOM-free to avoid interfering with MCP startup (#14).
-$MAIN_INJECTION_CODE = @'
-// --- CLAUDE RTL MAIN PATCH START ---
-;(function(){
-    try {
-        if (global.__claudeRtlMainPatched) return;
-        global.__claudeRtlMainPatched = true;
-        var app = require('electron').app;
-        if (app && app.commandLine && typeof app.commandLine.appendSwitch === 'function') {
-            app.commandLine.appendSwitch('force-ui-direction', 'ltr');
-        }
-    } catch (e) { try { console.error('[Claude RTL Main]', e); } catch (_) {} }
-})();
-// --- CLAUDE RTL MAIN PATCH END ---
-'@
-
 # OPTIONAL ENGLISH APP LOCALE
 # Claude 19+ mirrors its window frame (title bar, sidebar, header) on Windows when
 # navigator.language is an RTL language, even though no RTL UI translation exists
 # and the in-app language is English. Pinning the app locale to an English one
 # (it drives navigator.language and Accept-Language) keeps the layout LTR. Only
 # locales Chromium ships a .pak for take effect, so en-IL maps to en-GB (same
-# day/month order and 24h clock). Must run before app ready, like the
-# force-ui-direction switch.
+# day/month order and 24h clock). Runs at the top of the main entry
+# (index.pre.js), before app ready.
 $FORCE_EN_LOCALE_MAIN_CODE = @'
 // --- CLAUDE FORCE EN LOCALE START ---
 ;(function(){
@@ -5294,11 +5274,9 @@ function Install-PatchCore {
             $RendererInjection = "$rtlMark START ---`n" + $RendererInjection + "`n$rtlMark END ---"
         }
 
-        # Main-process payload. force-ui-direction=ltr keeps native windows LTR on
-        # RTL-language Windows: it belongs with the RTL text fix and with the
-        # English-locale layout option, and is left out when neither is on.
+        # Main-process payload: only the options below need one. Without them the
+        # main entry is left untouched.
         $MainInjection = ''
-        if ($RtlState -eq 'on' -or $EnLocale -ne 'off') { $MainInjection = $MAIN_INJECTION_CODE }
 
         # Optional browser fingerprint fix: append the FP main payload to the main
         # payload, and write its preview-session preload to the admin-only state
@@ -5320,10 +5298,9 @@ function Install-PatchCore {
             Write-Success "English app locale set to $EnLocale (layout stays LTR on RTL-language Windows; disable with -ForceEnglishLocale off)"
             $MainInjection = $MainInjection + "`n" + $FORCE_EN_LOCALE_MAIN_CODE.Replace("'__FORCE_EN_LOCALE__'", "'$EnLocale'")
         }
-        # asar-patch.cjs recognizes an already-patched main entry by this marker,
-        # which only $MAIN_INJECTION_CODE carries.
+        # asar-patch.cjs recognizes an already-patched main entry by this marker.
         $MainInjection = $MainInjection.Trim()
-        if ($MainInjection -and $MainInjection -notmatch 'CLAUDE RTL MAIN PATCH START') {
+        if ($MainInjection) {
             $MainInjection = "// --- CLAUDE RTL MAIN PATCH START ---`n" + $MainInjection + "`n// --- CLAUDE RTL MAIN PATCH END ---"
         }
 
