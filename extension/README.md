@@ -73,10 +73,12 @@ Claude קובע את הכיוון של כל פסקה, רשימה וטבלה לפ
 ```
 manifest.json          MV3, הרשאות: storage, וגישה ל-claude.ai בלבד
 src/background.js      מרענן לשוניות claude.ai פתוחות, פעם אחת, מיד אחרי ההתקנה
-src/main-world.js      רץ בעולם של הדף ב-document_start: עוטף fetch ו-XHR של ה-bootstrap
+src/main-world.js      רץ בעולם של הדף ב-document_start: עוטף fetch ו-XHR של ה-bootstrap.
+                       פונקציות העזר שלו ב-../shared/hebrew-ui-core.js
 src/bridge.js          מעביר את המצב מ-chrome.storage לדף (localStorage)
 src/rtl.js             מתג לתיקון הכיוון; המנוע עצמו ב-../shared, ומשולב בבנייה
-src/font.js            גופן לעברית, דרך "לפי המערכת" בהגדרות של Claude
+src/font.js            גופן לעברית, דרך "לפי המערכת" בהגדרות של Claude.
+                       שמות המשקלים והתווית בתפריט ב-../shared/font-core.js
 popup/                 חלון ההגדרות (בגופן Heebo, מצורף לתוסף)
 icons/                 אייקונים (נוצרים עם tools/make-icons.py)
 test/                  בדיקות יחידה (Node), ובדיקת החבילה המכווצת (dist.check.js).

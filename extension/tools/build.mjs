@@ -12,9 +12,10 @@
 // source always gives the same ZIP. The build fails if anything the manifest or the popup
 // references is missing.
 //
-// The RTL fix is shared with the Claude Desktop patch at the root of the repository:
-// ../shared/rtl-core.js and ../shared/rtl-dom.js are inlined into src/rtl.js at its
-// /*__RTL_SHARED__*/ marker, before minifying.
+// Code shared with the Claude Desktop patch at the root of the repository (../shared:
+// the RTL fix, the Hebrew-interface helpers, the font helpers) is inlined at the
+// markers of src/rtl.js, src/main-world.js and src/font.js before minifying, by
+// ../tools/shared-inline.cjs, the same code the Desktop build and the tests use.
 
 import { readFile, writeFile, mkdir, rm, readdir, stat } from 'node:fs/promises';
 import { dirname, join, relative, extname, posix } from 'node:path';
@@ -24,16 +25,14 @@ import { transform as transformCss } from 'lightningcss';
 import { minify as minifyHtml } from 'html-minifier-terser';
 import { zipSync } from 'fflate';
 import subsetFont from 'subset-font';
+import { createRequire } from 'node:module';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = join(ROOT, 'dist');
 const OUT = join(DIST, 'extension');
 const INCLUDE = ['manifest.json', 'src', 'popup', 'icons'];
 const ZIP_DATE = new Date('2020-01-01T00:00:00Z');
-const SHARED = join(ROOT, '..', 'shared');
-const SHARED_MARKER = '/*__RTL_SHARED__*/';
-// Which files get the shared code, and from which files of ../shared, in order.
-const SHARED_INLINE = { 'src/rtl.js': ['rtl-core.js', 'rtl-dom.js'] };
+const { inlineShared } = createRequire(import.meta.url)('../../tools/shared-inline.cjs');
 
 const TERSER = {
   ecma: 2020,
@@ -144,16 +143,12 @@ function referencedByCss(cssRel, css) {
   return refs;
 }
 
-/** The source as it goes into the package: the shared code inlined where it is wanted. */
-async function withShared(rel, buf) {
-  const parts = SHARED_INLINE[rel];
-  if (!parts) return buf;
+/** The source as it goes into the package: ../shared inlined at any marker a script has. */
+function withShared(rel, buf) {
+  if (extname(rel) !== '.js') return buf;
   const code = buf.toString('utf8');
-  if (code.split(SHARED_MARKER).length !== 2) throw new Error(`${rel}: expected one ${SHARED_MARKER}`);
-  let shared = '';
-  for (const f of parts) shared += `${(await readFile(join(SHARED, f), 'utf8')).trimEnd()}\n\n`;
-  // A function, so '$' in the shared code is never read as a replacement pattern.
-  return Buffer.from(code.replace(SHARED_MARKER, () => shared.trimEnd()), 'utf8');
+  const out = inlineShared(code, rel);
+  return out === code ? buf : Buffer.from(out, 'utf8');
 }
 
 const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
@@ -173,7 +168,7 @@ async function main() {
   for (const entry of INCLUDE) {
     for (const abs of await walk(join(ROOT, entry))) {
       const rel = relative(ROOT, abs).split('\\').join('/');
-      const src = await withShared(rel, await readFile(abs));
+      const src = withShared(rel, await readFile(abs));
       const out = await minifyFile(rel, src);
       files[rel] = out;
       before += src.length;

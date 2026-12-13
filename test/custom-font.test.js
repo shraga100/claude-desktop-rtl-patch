@@ -16,21 +16,13 @@ const FONT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._\-]{0,62}$/;
 const FONT_SCOPE_RE = /^(all|arabic|hebrew)$/;
 
 const payload = fs.readFileSync(path.join(__dirname, '..', 'src', 'rtl-payload.js'), 'utf8');
-const core = fs.readFileSync(path.join(__dirname, '..', 'shared', 'rtl-core.js'), 'utf8');
-const dom = fs.readFileSync(path.join(__dirname, '..', 'shared', 'rtl-dom.js'), 'utf8');
+const { inlineShared } = require('../tools/shared-inline.cjs');
 
-// Assemble exactly like tools/build-payload.ps1: strip the core's CommonJS
-// guard, append the DOM layer, inline both at the marker.
+// Assemble exactly like tools/build-payload.ps1: shared/ inlined at its markers.
 function assemble() {
-    let c = core;
-    const guardIdx = c.indexOf('if (typeof module !==');
-    if (guardIdx >= 0) c = c.slice(0, guardIdx).trimEnd() + '\n';
-    c = c.trimEnd() + '\n\n' + dom;
-    const marker = '/*__RTL_SHARED__*/';
-    assert.ok(payload.includes(marker), 'shared marker present in payload');
-    // Function replacement: a string replacement would expand $-patterns in the
-    // core (build-payload.ps1 uses .NET String.Replace, which is literal).
-    return payload.replace(marker, () => c.trimEnd());
+    assert.ok(payload.includes('/*__RTL_SHARED__*/'), 'RTL marker present in payload');
+    assert.ok(payload.includes('/*__FONT_SHARED__*/'), 'font marker present in payload');
+    return inlineShared(payload, 'rtl-payload.js');
 }
 
 test('payload carries each font placeholder exactly once', () => {

@@ -13,6 +13,9 @@
         // --- SHARED RTL (inlined from shared/ by build-payload.ps1) ---
         /*__RTL_SHARED__*/
         // --- END SHARED RTL ---
+        // Font helpers shared with the extension (shared/font-core.js): FONT_WEIGHTS,
+        // fontLocalSrc, fontMenuLabelCss.
+        /*__FONT_SHARED__*/
 
         // Optional custom text font (issue #39). patch.ps1 splices a sanitized,
         // locally-installed family name over the placeholder at patch time ('' = off),
@@ -42,23 +45,10 @@
         var CUSTOM_FAM = 'claude-rtl-custom';
         var CUSTOM_FONT_STYLE_ID = 'claude-rtl-custom-font';
 
-        // The scoped family: one CUSTOM_FAM face per weight the font really has.
-        // local() matches a font's full or PostScript name, never its family name, and
-        // the names vary: "Heebo Bold", "Heebo-Bold", or no spaces at all ("Asimon AAA"
-        // is installed as AsimonAAA and AsimonAAA-Bold). Only faces that load are
-        // added: a declared weight whose local() fails makes Chromium drop to the next
-        // family in the stack, while an absent one uses the closest weight (and a
-        // synthetic bold).
-        var CUSTOM_FONT_WEIGHTS = [['Thin', 100], ['ExtraLight', 200], ['Light', 300],
-            ['Regular', 400], ['Medium', 500], ['SemiBold', 600], ['Bold', 700],
-            ['ExtraBold', 800], ['Black', 900]];
-        function customFontSrc(weight) {
-            var bare = CUSTOM_FONT.replace(/ /g, '');
-            var names = [CUSTOM_FONT + ' ' + weight, CUSTOM_FONT + '-' + weight, bare + '-' + weight];
-            if (weight === 'Regular') names = [CUSTOM_FONT].concat(names, bare);
-            return names.filter(function(n, i) { return names.indexOf(n) === i; })
-                .map(function(n) { return 'local("' + n + '")'; }).join(',');
-        }
+        // The scoped family: one CUSTOM_FAM face per weight the font really has, from
+        // its local() names (fontLocalSrc, shared). Only faces that load are added: a
+        // declared weight whose local() fails makes Chromium drop to the next family in
+        // the stack, while an absent one uses the closest weight (and a synthetic bold).
         var customFontAdded = false;
         function addCustomFontFaces() {
             if (customFontAdded || typeof FontFace === 'undefined' || !document.fonts) return;
@@ -70,11 +60,11 @@
             // 'all' (or anything unknown) -> no unicode-range: the face covers every
             // glyph the font supplies; glyphs it lacks fall through to the next family.
             var range = RANGES[CUSTOM_FONT_SCOPE] || '';
-            CUSTOM_FONT_WEIGHTS.forEach(function(w) {
+            FONT_WEIGHTS.forEach(function(w) {
                 var opts = { weight: String(w[1]) };
                 if (range) opts.unicodeRange = range;
                 try {
-                    new FontFace(CUSTOM_FAM, customFontSrc(w[0]), opts).load().then(
+                    new FontFace(CUSTOM_FAM, fontLocalSrc(CUSTOM_FONT, w[0]), opts).load().then(
                         function(face) { document.fonts.add(face); }, function() {});
                 } catch (e) {}
             });
@@ -129,7 +119,7 @@
             css.push('html:root:root,html:root:root[data-cjk-order]{--cds-font-system:"' + CUSTOM_FAM + '",' + sys + ' !important}');
             // "System" entry of the font menus (item and closed button): rendered as
             // <span class="block truncate" style="font-family: var(--font-system)">.
-            css.push('span.truncate[style*="var(--font-system)"]::after{content:" \\00b7  ' + CUSTOM_FONT + '"}');
+            css.push(fontMenuLabelCss(CUSTOM_FONT));
             writeCustomFontSheet(css.join(''));
         }
 

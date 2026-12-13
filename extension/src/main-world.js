@@ -18,7 +18,13 @@
 (function () {
   'use strict';
 
-  const TARGET_LOCALE = 'he';
+  // Pure helpers shared with the Claude Desktop patch (../shared/hebrew-ui-core.js):
+  // parseCatalogLocales, isBootstrapUrl, isReleasedList, addLocaleToFeatures,
+  // findFeatures, rewriteBootstrapText, isProfileUrl, isLocaleOnlyUpdate,
+  // profileWithLocale. tools/build.mjs inlines them here; so do the unit tests.
+  /*__HEBREW_UI_SHARED__*/
+
+  const TARGET_LOCALE = HEBREW_LOCALE;
   const MODES = ['auto', 'menu', 'off'];
   const DEFAULT_MODE = 'auto';
 
@@ -30,127 +36,12 @@
   const SPA_LOCALE = 'spa:locale';
   const SPA_LOCALE_SOURCE = 'spa:locale-source';
 
-  const BOOTSTRAP_PATH = /^\/edge-api\/bootstrap\/[^/]+\/app_start$/;
-  const PROFILE_PATH = '/api/account_profile';
-
   // ---------------------------------------------------------------------------
   // 1. Pure helpers
   // ---------------------------------------------------------------------------
 
   function normalizeMode(value) {
     return MODES.includes(value) ? value : DEFAULT_MODE;
-  }
-
-  /** Locale codes listed in <meta name="i18n-catalogs" data-i18n-catalogs="de-DE:abc.def,he:...">. */
-  function parseCatalogLocales(attr) {
-    if (typeof attr !== 'string') return [];
-    const out = [];
-    for (const part of attr.split(',')) {
-      const m = /^([\w-]+):[\w-]+\.[\w-]+$/.exec(part.trim());
-      if (m) out.push(m[1]);
-    }
-    return out;
-  }
-
-  function isBootstrapUrl(url, base) {
-    try {
-      const u = new URL(String(url), base || 'https://claude.ai/');
-      return u.hostname === 'claude.ai' && BOOTSTRAP_PATH.test(u.pathname);
-    } catch {
-      return false;
-    }
-  }
-
-  /** A "released locales" array: contains the always-shipped base locales. */
-  function isReleasedList(value) {
-    return Array.isArray(value) && value.includes('en-US') && value.includes('de-DE') &&
-      value.every((v) => typeof v === 'string');
-  }
-
-  /**
-   * Add `locale` to every "released" list of the GrowthBook features.
-   * Looks at defaultValue, rule `force` values and rule `variations`, so a targeting
-   * rule cannot silently override the default. Returns how many lists it changed.
-   */
-  function addLocaleToFeatures(features, locale) {
-    let found = 0;
-    let changed = 0;
-    if (!features || typeof features !== 'object') return { found, changed };
-    const visit = (value) => {
-      if (value && typeof value === 'object' && isReleasedList(value.released)) {
-        found++;
-        if (!value.released.includes(locale)) {
-          value.released.push(locale);
-          changed++;
-        }
-      }
-    };
-    for (const key of Object.keys(features)) {
-      const f = features[key];
-      if (!f || typeof f !== 'object') continue;
-      visit(f.defaultValue);
-      if (Array.isArray(f.rules)) {
-        for (const rule of f.rules) {
-          if (!rule || typeof rule !== 'object') continue;
-          visit(rule.force);
-          if (Array.isArray(rule.variations)) rule.variations.forEach(visit);
-        }
-      }
-    }
-    return { found, changed };
-  }
-
-  /** Find the GrowthBook features object in the bootstrap payload. */
-  function findFeatures(payload) {
-    if (!payload || typeof payload !== 'object') return null;
-    if (payload.org_growthbook && typeof payload.org_growthbook.features === 'object') {
-      return payload.org_growthbook.features;
-    }
-    // Fallback if the key is renamed: any top-level object with a `features` map.
-    for (const key of Object.keys(payload)) {
-      const v = payload[key];
-      if (v && typeof v === 'object' && v.features && typeof v.features === 'object') {
-        return v.features;
-      }
-    }
-    return null;
-  }
-
-  /**
-   * Rewrite the app_start bootstrap JSON text.
-   *  - options.locale: locale to unlock (default "he").
-   *  - options.catalogLocales: locales the page has catalogs for; if given and the
-   *    locale is not in it, nothing is changed.
-   *  - options.forceAccountLocale: also replace an explicit account locale (top-level
-   *    `locale` string) with the unlocked one, so "auto" mode wins over it.
-   * Returns { text, changed, reason }. `text` is the original text when unchanged.
-   */
-  function rewriteBootstrapText(text, options) {
-    const opts = options || {};
-    const locale = opts.locale || TARGET_LOCALE;
-    const unchanged = (reason) => ({ text, changed: false, reason });
-
-    if (typeof text !== 'string' || text.indexOf('"released"') === -1) return unchanged('no-released');
-    if (Array.isArray(opts.catalogLocales) && !opts.catalogLocales.includes(locale)) {
-      return unchanged('no-catalog');
-    }
-    let payload;
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      return unchanged('bad-json');
-    }
-    const features = findFeatures(payload);
-    const { found, changed } = addLocaleToFeatures(features, locale);
-    if (!found) return unchanged('no-feature');
-
-    let localeChanged = false;
-    if (opts.forceAccountLocale && typeof payload.locale === 'string' && payload.locale !== locale) {
-      payload.locale = locale;
-      localeChanged = true;
-    }
-    if (!changed && !localeChanged) return unchanged('already');
-    return { text: JSON.stringify(payload), changed: true, reason: 'ok' };
   }
 
   /**
@@ -202,43 +93,6 @@
   // answers that one request itself: it reads the profile (GET) and hands it back with
   // locale "he". Nothing is written to the account; the choice lives in the browser,
   // where claude.ai keeps it anyway (spa:locale).
-
-  function isProfileUrl(url, base) {
-    try {
-      const u = new URL(String(url), base || 'https://claude.ai/');
-      return u.hostname === 'claude.ai' && u.pathname === PROFILE_PATH;
-    } catch {
-      return false;
-    }
-  }
-
-  /** True for a profile update that changes the locale to `locale` and nothing else. */
-  function isLocaleOnlyUpdate(method, bodyText, locale) {
-    const m = String(method || '').toUpperCase();
-    if (m !== 'PUT' && m !== 'PATCH') return false;
-    if (typeof bodyText !== 'string') return false;
-    let body;
-    try {
-      body = JSON.parse(bodyText);
-    } catch {
-      return false;
-    }
-    if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
-    const keys = Object.keys(body);
-    return keys.length === 1 && keys[0] === 'locale' && body.locale === (locale || TARGET_LOCALE);
-  }
-
-  /** The profile JSON with `locale` set, or null if it is not a JSON object. */
-  function profileWithLocale(profileText, locale) {
-    try {
-      const profile = JSON.parse(profileText);
-      if (!profile || typeof profile !== 'object' || Array.isArray(profile)) return null;
-      profile.locale = locale || TARGET_LOCALE;
-      return JSON.stringify(profile);
-    } catch {
-      return null;
-    }
-  }
 
   /**
    * Whether the bootstrap's account locale must be replaced with Hebrew. The server cannot

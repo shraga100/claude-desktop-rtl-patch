@@ -18,12 +18,14 @@
 (function () {
   'use strict';
 
+  // Font helpers shared with the Claude Desktop patch (../shared/font-core.js):
+  // FONT_WEIGHTS, fontLocalSrc, fontMenuLabelCss. Inlined by tools/build.mjs.
+  /*__FONT_SHARED__*/
+
   const FAMILY = 'claude-hebrew-unlock-font';
   const STYLE_ID = 'claude-hebrew-unlock-font';
   const BUNDLED = 'Heebo';
   const BUNDLED_FILE = 'popup/fonts/heebo-hebrew-wght-normal.woff2';
-  const WEIGHTS = [['Thin', 100], ['ExtraLight', 200], ['Light', 300], ['Regular', 400], ['Medium', 500],
-    ['SemiBold', 600], ['Bold', 700], ['ExtraBold', 800], ['Black', 900]];
   const HEBREW = 'U+0590-05FF,U+20AA,U+FB1D-FB4F';
 
   /** A font name that is safe inside a CSS string, or '' (off) for anything else. */
@@ -37,14 +39,8 @@
     const name = normalizeFont(value);
     if (!name) return [];
     if (name === BUNDLED) return [{ weight: '100 900', src: `url("${bundledUrl}") format("woff2")` }];
-    // local() matches full and PostScript names, never the family name, and those vary:
-    // "Heebo Bold", "Heebo-Bold", or no spaces at all ("Asimon AAA" is AsimonAAA-Bold).
-    const bare = name.replace(/ /g, '');
-    return WEIGHTS.map(([style, weight]) => {
-      const names = [`${name} ${style}`, `${name}-${style}`, `${bare}-${style}`];
-      if (style === 'Regular') names.unshift(name, bare);
-      return { weight: String(weight), src: [...new Set(names)].map((n) => `local("${n}")`).join(',') };
-    });
+    // Each weight by its local() names (full and PostScript, with and without spaces).
+    return FONT_WEIGHTS.map(([style, weight]) => ({ weight: String(weight), src: fontLocalSrc(name, style) }));
   }
 
   /**
@@ -64,7 +60,7 @@
       `${root}.cds-root[data-font="system"],${root} .cds-root[data-font="system"]{--cds-font-sans:${system}}` +
       `:root{--font-system:${system}}` +
       // The "System" entry of the font menus also names the font.
-      `span.truncate[style*="var(--font-system)"]::after{content:" · ${name}"}`;
+      fontMenuLabelCss(name);
   }
 
   if (typeof module !== 'undefined' && module.exports) {

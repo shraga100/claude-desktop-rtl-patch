@@ -2,8 +2,10 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-// CHU_FONT lets test/dist.check.js run the same tests against the minified build.
-const font = require(process.env.CHU_FONT || '../src/font.js');
+// CHU_FONT lets test/dist.check.js run the same tests against the minified build;
+// otherwise the source runs with ../shared inlined, as the build does.
+const { requireInlined } = require('../../tools/shared-inline.cjs');
+const font = process.env.CHU_FONT ? require(process.env.CHU_FONT) : requireInlined(require.resolve('../src/font.js'));
 
 const URL_ = 'chrome-extension://abc/heebo.woff2';
 
@@ -51,6 +53,6 @@ test('fontCss: Hebrew letters only, and only where Claude uses its "System" font
     assert.match(css, /\[data-font="system"\]\{--cds-font-sans:"claude-hebrew-unlock-font",var\(--cds-font-system\)/);
     assert.ok(css.includes(':not([data-dyslexic-font],[data-atkinson-font])'));
     assert.ok(!/(^|[};,])(body|\*)\{/.test(css));
-    assert.ok(css.includes(`content:" · ${name}"`));
+    assert.ok(css.includes(`content:" \\00b7  ${name}"`));
   }
 });

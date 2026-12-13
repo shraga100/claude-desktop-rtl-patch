@@ -16,6 +16,15 @@
 
   /*__RTL_SHARED__*/
 
+  // The detection core, for test/dist.check.js (the shared file's own export is cut
+  // off when it is inlined).
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      hasRTL, firstStrong, rtlShare, stripLeadingLTR, textDir, hasMixedLines,
+      cellDir, majorityDir, tableDirFromCells,
+    };
+  }
+
   if (typeof document === 'undefined' || typeof chrome === 'undefined' || !chrome.storage) return;
 
   const fixer = createRtlFixer({

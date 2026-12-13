@@ -28,102 +28,21 @@
     /*HEBREW-UI-BEGIN*/
     function claudeHebrewUi(cfg) {
         'use strict';
-        var LOCALE = 'he';
+        // The pure helpers shared with the Chrome extension (shared/hebrew-ui-core.js:
+        // parseCatalogLocales, isBootstrapUrl, isReleasedList, addLocaleToFeatures,
+        // findFeatures, rewriteBootstrapText, isProfileUrl, isLocaleOnlyUpdate,
+        // profileWithLocale), inlined here by tools/build-payload.ps1. Inside this
+        // function, because the function is serialized into the page.
+        /*__HEBREW_UI_SHARED__*/
+
+        var LOCALE = HEBREW_LOCALE;
         var LS_APPLIED = 'claude-rtl-patch:hebrew-ui-applied';
         var LS_PREV = 'claude-rtl-patch:hebrew-ui-prev';
         var SPA_LOCALE = 'spa:locale';
         var SPA_SOURCE = 'spa:locale-source';
-        var BOOTSTRAP_PATH = /^\/edge-api\/bootstrap\/[^\/]+\/app_start$/;
-        var PROFILE_PATH = '/api/account_profile';
 
-        // ---- pure helpers (unit-tested) ------------------------------------------
+        // ---- pure helpers of this product (unit-tested) ---------------------------
         function normalizeMode(m) { return m === 'auto' || m === 'menu' ? m : 'off'; }
-
-        // Locale codes in <meta name="i18n-catalogs" data-i18n-catalogs="de-DE:a.b,he:c.d">.
-        function parseCatalogLocales(attr) {
-            var out = [];
-            if (typeof attr !== 'string') return out;
-            var parts = attr.split(',');
-            for (var i = 0; i < parts.length; i++) {
-                var m = /^([\w-]+):[\w-]+\.[\w-]+$/.exec(parts[i].trim());
-                if (m) out.push(m[1]);
-            }
-            return out;
-        }
-
-        function isBootstrapUrl(url, base) {
-            try {
-                var u = new URL(String(url), base || 'https://claude.ai/');
-                return u.hostname === 'claude.ai' && BOOTSTRAP_PATH.test(u.pathname);
-            } catch (_) { return false; }
-        }
-
-        // A "released locales" list always carries the base locales.
-        function isReleasedList(v) {
-            if (!Array.isArray(v) || v.indexOf('en-US') < 0 || v.indexOf('de-DE') < 0) return false;
-            for (var i = 0; i < v.length; i++) if (typeof v[i] !== 'string') return false;
-            return true;
-        }
-
-        // Adds the locale to every "released" list: defaultValue, rule force values
-        // and rule variations, so a targeting rule cannot hide it again.
-        function addLocaleToFeatures(features, locale) {
-            var res = { found: 0, changed: 0 };
-            if (!features || typeof features !== 'object') return res;
-            function visit(v) {
-                if (v && typeof v === 'object' && isReleasedList(v.released)) {
-                    res.found++;
-                    if (v.released.indexOf(locale) < 0) { v.released.push(locale); res.changed++; }
-                }
-            }
-            var keys = Object.keys(features);
-            for (var i = 0; i < keys.length; i++) {
-                var f = features[keys[i]];
-                if (!f || typeof f !== 'object') continue;
-                visit(f.defaultValue);
-                if (Array.isArray(f.rules)) {
-                    for (var j = 0; j < f.rules.length; j++) {
-                        var r = f.rules[j];
-                        if (!r || typeof r !== 'object') continue;
-                        visit(r.force);
-                        if (Array.isArray(r.variations)) r.variations.forEach(visit);
-                    }
-                }
-            }
-            return res;
-        }
-
-        function findFeatures(payload) {
-            if (!payload || typeof payload !== 'object') return null;
-            var gb = payload.org_growthbook;
-            if (gb && gb.features && typeof gb.features === 'object') return gb.features;
-            var keys = Object.keys(payload); // fallback if the key is renamed
-            for (var i = 0; i < keys.length; i++) {
-                var v = payload[keys[i]];
-                if (v && typeof v === 'object' && v.features && typeof v.features === 'object') return v.features;
-            }
-            return null;
-        }
-
-        // opts: { catalogs: [..] | null, localChoice: 'he'|other|null }.
-        // Returns { text, changed, reason }; text is the original when unchanged.
-        function rewriteBootstrapText(text, opts) {
-            opts = opts || {};
-            function same(reason) { return { text: text, changed: false, reason: reason }; }
-            if (typeof text !== 'string' || text.indexOf('"released"') < 0) return same('no-released');
-            if (Array.isArray(opts.catalogs) && opts.catalogs.indexOf(LOCALE) < 0) return same('no-catalog');
-            var payload;
-            try { payload = JSON.parse(text); } catch (_) { return same('bad-json'); }
-            var r = addLocaleToFeatures(findFeatures(payload), LOCALE);
-            if (!r.found) return same('no-feature');
-            var localeChanged = false;
-            if (opts.localChoice === LOCALE && typeof payload.locale === 'string' && payload.locale !== LOCALE) {
-                payload.locale = LOCALE;
-                localeChanged = true;
-            }
-            if (!r.changed && !localeChanged) return same('already');
-            return { text: JSON.stringify(payload), changed: true, reason: 'ok' };
-        }
 
         // localStorage writes before claude.ai's first-paint script picks a locale.
         // "auto" switches to Hebrew ONCE per activation (applyId; remembering the
@@ -157,34 +76,6 @@
                 '{unicode-bidi:plaintext!important}' +
                 H + '::placeholder,' + H + '[contenteditable]::before,' + H + '[contenteditable] ::before{unicode-bidi:plaintext!important}' +
                 H + 'input::placeholder{text-align:left}}';
-        }
-
-        function isProfileUrl(url, base) {
-            try {
-                var u = new URL(String(url), base || 'https://claude.ai/');
-                return u.hostname === 'claude.ai' && u.pathname === PROFILE_PATH;
-            } catch (_) { return false; }
-        }
-
-        // True for a profile update that sets the locale to Hebrew and nothing else.
-        function isLocaleOnlyUpdate(method, bodyText) {
-            var m = String(method || '').toUpperCase();
-            if ((m !== 'PUT' && m !== 'PATCH') || typeof bodyText !== 'string') return false;
-            var body;
-            try { body = JSON.parse(bodyText); } catch (_) { return false; }
-            if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
-            var keys = Object.keys(body);
-            return keys.length === 1 && keys[0] === 'locale' && body.locale === LOCALE;
-        }
-
-        // The profile JSON with locale "he", or null if it is not a JSON object.
-        function profileWithLocale(text) {
-            try {
-                var p = JSON.parse(text);
-                if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
-                p.locale = LOCALE;
-                return JSON.stringify(p);
-            } catch (_) { return null; }
         }
 
         var api = {
@@ -258,7 +149,7 @@
         }
 
         function rewrite(text) {
-            return rewriteBootstrapText(text, { catalogs: catalogs(), localChoice: lsGet(SPA_LOCALE) });
+            return rewriteBootstrapText(text, { catalogLocales: catalogs(), forceAccountLocale: lsGet(SPA_LOCALE) === LOCALE });
         }
 
         var nativeFetch = window.fetch;
@@ -344,7 +235,7 @@
 
     // No module.exports here on purpose: this text is also prepended to main-process
     // CommonJS chunks, whose exports must never be touched. The unit tests evaluate
-    // the function between the HEBREW-UI markers instead.
+    // the function between the HEBREW-UI markers instead, with shared/ inlined.
     try {
         if (typeof window === 'undefined' || typeof require !== 'function') return;
         if (window.__claudeRtlHebrewUiPreload) return; // once per window, like the RTL payload

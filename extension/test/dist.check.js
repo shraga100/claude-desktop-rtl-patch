@@ -52,7 +52,9 @@ test('dist: the zipped manifest is valid and keeps the source settings', () => {
 test('dist: the minified fetch wrapper keeps the native name', () => {
   const code = fs.readFileSync(path.join(OUT, 'src', 'main-world.js'), 'utf8');
   assert.match(code, /function fetch\(/);
-  assert.ok(code.length < fs.statSync(path.join(ROOT, 'src', 'main-world.js')).size / 2, 'not minified');
+  // Against the source as built, with ../shared inlined.
+  const { inlineFile } = require('../../tools/shared-inline.cjs');
+  assert.ok(code.length < inlineFile(path.join(ROOT, 'src', 'main-world.js')).length / 2, 'not minified');
 });
 
 test('dist: popup HTML and CSS are minified', () => {
@@ -62,11 +64,14 @@ test('dist: popup HTML and CSS are minified', () => {
   assert.ok(!/\/\*/.test(css) && !css.includes('\n  '), 'CSS still has comments or indentation');
 });
 
-test('dist: rtl.js carries the shared RTL code, inlined', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'src', 'rtl.js'), 'utf8');
-  const built = fs.readFileSync(path.join(OUT, 'src', 'rtl.js'), 'utf8');
-  assert.ok(src.includes('/*__RTL_SHARED__*/'), 'the source keeps the marker');
-  assert.ok(!built.includes('__RTL_SHARED__'), 'the build has no marker left');
-  assert.match(built, /data-chu-rtl/);
-  assert.match(built, /MutationObserver/);
+test('dist: the shared code (../shared) is inlined at every marker', () => {
+  for (const [file, marker] of [['rtl.js', 'RTL'], ['main-world.js', 'HEBREW_UI'], ['font.js', 'FONT']]) {
+    const src = fs.readFileSync(path.join(ROOT, 'src', file), 'utf8');
+    const built = fs.readFileSync(path.join(OUT, 'src', file), 'utf8');
+    assert.ok(src.includes(`/*__${marker}_SHARED__*/`), `${file}: the source keeps the marker`);
+    assert.ok(!built.includes('_SHARED__'), `${file}: the build has no marker left`);
+  }
+  const rtl = fs.readFileSync(path.join(OUT, 'src', 'rtl.js'), 'utf8');
+  assert.match(rtl, /data-chu-rtl/);
+  assert.match(rtl, /MutationObserver/);
 });

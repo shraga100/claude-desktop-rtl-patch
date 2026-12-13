@@ -2,7 +2,7 @@
 //
 // SHARED SOURCE OF TRUTH for both products: the Claude Desktop patch and the Chrome
 // extension (extension/). Each build inlines this file, followed by shared/rtl-dom.js,
-// at the /*__RTL_SHARED__*/ marker of its own wrapper:
+// at the __RTL_SHARED__ marker of its own wrapper:
 //   - tools/build-payload.ps1 into src/rtl-payload.js, then into patch.ps1 (the
 //     module.exports guard at the bottom is stripped);
 //   - extension/tools/build.mjs into extension/src/rtl.js (the guard is kept, so
