@@ -1,0 +1,7 @@
+dist/
+node_modules/
+*.zip
+.DS_Store
+Thumbs.db
+# Local copy of Anthropic's own translation files: not ours to publish
+backup/
