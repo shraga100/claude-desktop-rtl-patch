@@ -141,3 +141,10 @@ test('hasMixedLines: a Hebrew line that opens in Latin is still a Hebrew line', 
     assert.equal(core.hasMixedLines('One line\nanother line'), false);
     assert.equal(core.hasMixedLines('שורה בעברית\n123'), false);
 });
+
+test('rtlShare stays linear on a long token without a digit', () => {
+    const s = 'א ' + 'a'.repeat(200000);
+    const t = Date.now();
+    assert.ok(core.rtlShare(s) < 0.01);
+    assert.ok(Date.now() - t < 200, `took ${Date.now() - t} ms`);
+});

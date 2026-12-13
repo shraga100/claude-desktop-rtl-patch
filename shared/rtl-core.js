@@ -76,8 +76,10 @@ function firstStrong(text) {
 
 // A Latin token with a digit or an underscore (mod_bcg729, G.729A, MP3, node_modules)
 // is a name, not a word of English prose: its letters would outvote a Hebrew sentence
-// that only mentions it.
-var CODE_WORD = /[\w.\-]*[\d_][\w.\-]*/g;
+// that only mentions it. Matched as whole tokens, then tested: one pattern for "a token
+// holding a digit" backtracks quadratically on a long token without one.
+var LATIN_TOKEN = /[\w.\-]+/g;
+var CODE_WORD = /[\d_]/;
 
 // Share of RTL letters among all letters (RTL + Latin), 0..1; 0 when there are none.
 // Names (CODE_WORD) do not vote.
@@ -89,7 +91,7 @@ function rtlShare(text) {
         if (isRTL(cp)) r++;
         i += cp > 0xFFFF ? 2 : 1;
     }
-    var prose = text.replace(CODE_WORD, '');
+    var prose = text.replace(LATIN_TOKEN, function (w) { return CODE_WORD.test(w) ? '' : w; });
     for (i = 0; i < prose.length; i++) {
         cp = prose.charCodeAt(i);
         if ((cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A)) l++;
