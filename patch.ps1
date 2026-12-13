@@ -678,6 +678,12 @@ function majorityDir(dirs) {
     'use strict';
     try {
         if (typeof document === 'undefined' || typeof localStorage === 'undefined') return;
+        // Top-level page only. Claude runs this preload in every frame
+        // (nodeIntegrationInSubFrames), and docs/artifacts load in an iframe at
+        // <random uuid>.frame.claudeusercontent.com: a new origin, with empty
+        // localStorage, on every load. In there the flag below never sticks and
+        // the banner came back on every restart.
+        if (window !== window.top) return;
         var FLAG_KEY = 'claude-rtl-patch-welcomed';
         // Tie the banner to the Claude version in the UA, so it shows once per
         // release (the saved flag stops matching) with no manual bump.
