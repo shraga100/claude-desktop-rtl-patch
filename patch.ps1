@@ -766,12 +766,16 @@ $HEBREW_UI_CODE = @'
 // in "auto" mode switches the interface to Hebrew once. No translation is shipped.
 //
 // The server refuses "he" as the account locale (PUT /api/account_profile -> 400),
-// and the picker only switches when that save succeeds. So that one request (a
-// locale-only change to "he") is answered in the page: the profile is read (GET)
-// and handed back with locale "he"; nothing is written to the account. The choice
-// lives in claude.ai's localStorage (spa:locale). While it is Hebrew, the account
+// and the picker only switches when that save succeeds. So when that one request (a
+// locale-only change to "he") is refused, it is answered in the page: the profile is
+// read (GET) and handed back with locale "he". Once the server accepts Hebrew, its
+// own answer is used and the choice is saved to the account like any other. Until
+// then it lives in claude.ai's localStorage (spa:locale). While it is Hebrew, the account
 // locale in the bootstrap is reported as "he" too, or the app would switch back to
 // the account's language on load.
+//
+// The window layout option (keepLtr) works here too, also with the mode 'off': then
+// only the layout is kept left-to-right, and no language or request is touched.
 //
 // Prepended to the renderer bundles with the RTL payload. Only the claude.ai top
 // frame of a preload with require('electron') acts; everywhere else this is a no-op.
@@ -954,12 +958,11 @@ $HEBREW_UI_CODE = @'
         // ---- page wiring (claude.ai MAIN world) -------------------------------------
         try {
             if (typeof window === 'undefined' || window.top !== window) return;
-            if (location.hostname !== 'claude.ai' || typeof window.fetch !== 'function') return;
+            if (location.hostname !== 'claude.ai') return;
             if (window.__claudeRtlHebrewUi) return;
             Object.defineProperty(window, '__claudeRtlHebrewUi', { value: true });
         } catch (_) { return; }
         var mode = normalizeMode(cfg && cfg.mode);
-        if (mode === 'off') return;
 
         // For an RTL interface language claude.ai sets <html dir="rtl">, which moves the
         // sidebar to the right whatever the app locale is. With the window layout option
@@ -988,7 +991,8 @@ $HEBREW_UI_CODE = @'
                 mo.observe(document, { childList: true, subtree: true });
             }
         }
-        try { if (cfg.keepLtr) keepLayoutLtr(); } catch (_) {}
+        try { if (cfg && cfg.keepLtr) keepLayoutLtr(); } catch (_) {}
+        if (mode === 'off' || typeof window.fetch !== 'function') return;
 
         var store = null;
         try { store = window.localStorage; } catch (_) {}
@@ -1056,23 +1060,25 @@ $HEBREW_UI_CODE = @'
             return c === null || c.indexOf(LOCALE) >= 0;
         }
 
-        // Answers the picker's "save Hebrew" request in the page (see isLocaleOnlyUpdate);
-        // on any trouble the real request goes out and the app reports its own error.
+        // Sends the picker's "save Hebrew" request (see isLocaleOnlyUpdate) and, only if
+        // the server refuses the value (400/422), answers it in the page instead. Any
+        // other result, or trouble reading the profile, reaches the app as it is.
         function answerLocaleUpdate(self, args, url, init) {
-            var real = function () { return nativeFetch.apply(self, args); };
-            try {
-                var h = new Headers(init.headers || undefined);
-                h.delete('content-type');
-                return nativeFetch.call(self, url, { method: 'GET', headers: h, credentials: init.credentials || 'same-origin' })
-                    .then(function (res) {
-                        if (!res.ok) return real();
-                        return res.text().then(function (text) {
-                            var body = profileWithLocale(text);
-                            return body === null ? real()
+            return nativeFetch.apply(self, args).then(function (refused) {
+                if (refused.status !== 400 && refused.status !== 422) return refused;
+                var keep = function () { return refused; };
+                try {
+                    var h = new Headers(init.headers || undefined);
+                    h.delete('content-type');
+                    return nativeFetch.call(self, url, { method: 'GET', headers: h, credentials: init.credentials || 'same-origin' })
+                        .then(function (res) { return res.ok ? res.text() : null; })
+                        .then(function (text) {
+                            var body = text === null ? null : profileWithLocale(text);
+                            return body === null ? refused
                                 : new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
-                        });
-                    }, real);
-            } catch (_) { return real(); }
+                        }).catch(keep);
+                } catch (_) { return refused; }
+            });
         }
 
         var wrapped = function fetch(input, init) {
@@ -5258,11 +5264,14 @@ function Install-PatchCore {
 
         # Optional Hebrew interface: unlocks Anthropic's own Hebrew UI catalog in the
         # language menu ('menu'), and in 'auto' also switches to it once.
+        # The same code keeps the page left-to-right for the window layout option: an
+        # interface language written right-to-left mirrors the page by itself, whatever
+        # the app locale. So it goes in for that option too, with the Hebrew part off.
         if ($HebrewUiState -ne 'off') {
             $hebrewDesc = if ($HebrewUiState -eq 'auto') { 'switches the interface to Hebrew' } else { 'Hebrew listed in the language menu' }
             Write-Success "Hebrew interface enabled: $hebrewDesc (disable with -HebrewUi off)"
-            # A Hebrew interface mirrors the page by itself, whatever the app locale, so
-            # the window layout option has to be honored in the page too.
+        }
+        if ($HebrewUiState -ne 'off' -or $EnLocale -ne 'off') {
             $keepLtr = if ($EnLocale -ne 'off') { 'on' } else { 'off' }
             $RendererInjection = ($RendererInjection + "`n" + $HEBREW_UI_CODE.Replace("'__HEBREW_UI_MODE__'", "'$HebrewUiState'").Replace("'__HEBREW_UI_KEEP_LTR__'", "'$keepLtr'").Replace("'__HEBREW_UI_APPLY_ID__'", "'$(Get-HebrewUiApplyId)'")).Trim()
         }
@@ -5333,7 +5342,7 @@ function Install-PatchCore {
 
         Write-Log "Main-process entry: $($Report.mainEntry)"
         foreach ($f in @($Report.skipped))        { Write-Log "Skipped non-renderer file (no DOM): $f" }
-        $RendererWhat = if ($RtlState -eq 'on') { 'RTL JS logic' } else { 'custom font code' }
+        $RendererWhat = if ($RtlState -eq 'on') { 'RTL JS logic' } elseif ($FontCfg.Name) { 'custom font code' } else { 'interface code' }
         foreach ($f in @($Report.injected))       { Write-Log "Injected $RendererWhat into: $f" }
         foreach ($f in @($Report.notUtf8))        { Write-Warn "Left unchanged (not valid UTF-8): $f" }
         foreach ($f in @($Report.unpacked))       { Write-Warn "Left unchanged (stored outside app.asar): $f" }

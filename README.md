@@ -205,7 +205,7 @@ It pins Claude's app locale to an English one:
 | `en-US` | `en-US` | `12/11/26, 3:05 PM` | |
 | `off` | follows Windows | | Layout may be mirrored |
 
-Side effects: websites (including the built-in browser) receive that locale as `Accept-Language`, and dates/numbers inside the app use its formats. Claude's interface text stays in its selected language. Hebrew/Arabic text direction inside chats is unaffected. The choice is saved and survives auto re-patches; turn it off with `-ForceEnglishLocale off` (or **C** in the menu) and re-apply the patch.
+Side effects: websites (including the built-in browser) receive that locale as `Accept-Language`, and dates/numbers inside the app use its formats. Claude's interface text stays in its selected language; if that is Hebrew, the sidebar still stays on the left, whether or not option **E** is on. Hebrew/Arabic text direction inside chats is unaffected. The choice is saved and survives auto re-patches; turn it off with `-ForceEnglishLocale off` (or **C** in the menu) and re-apply the patch.
 
 ---
 
@@ -229,7 +229,7 @@ Claude already ships a complete Hebrew translation of its interface, made by Ant
 
 - **What gets translated:** everything Claude shows inside its window, including the sidebar, settings, dialogs and the Code tab. The whole layout turns right-to-left, unless **C** is on.
 - **What stays English:** the app's own menus (File, Edit, View, ...), the tray menu and a few small native dialogs. Anthropic has no Hebrew translation for those.
-- **Where the choice is kept:** on this computer. Claude's servers do not accept Hebrew as an account language yet, so the website and other devices keep their own language.
+- **Where the choice is kept:** on this computer. Claude's servers do not accept Hebrew as an account language yet, so the website and other devices keep their own language. If they start to, picking Hebrew is saved to your account like any other language.
 - **Going back to English:** pick English in the profile menu, under **Language**. In `auto` mode the switch to Hebrew happens once each time you turn the option on, so your later choice is respected. Turning the option off and re-applying also brings English back.
 - **If Anthropic changes things:** if the Hebrew catalog or the language list changes on their side, the option quietly does nothing and Claude stays in English.
 

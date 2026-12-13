@@ -7,12 +7,16 @@
 // in "auto" mode switches the interface to Hebrew once. No translation is shipped.
 //
 // The server refuses "he" as the account locale (PUT /api/account_profile -> 400),
-// and the picker only switches when that save succeeds. So that one request (a
-// locale-only change to "he") is answered in the page: the profile is read (GET)
-// and handed back with locale "he"; nothing is written to the account. The choice
-// lives in claude.ai's localStorage (spa:locale). While it is Hebrew, the account
+// and the picker only switches when that save succeeds. So when that one request (a
+// locale-only change to "he") is refused, it is answered in the page: the profile is
+// read (GET) and handed back with locale "he". Once the server accepts Hebrew, its
+// own answer is used and the choice is saved to the account like any other. Until
+// then it lives in claude.ai's localStorage (spa:locale). While it is Hebrew, the account
 // locale in the bootstrap is reported as "he" too, or the app would switch back to
 // the account's language on load.
+//
+// The window layout option (keepLtr) works here too, also with the mode 'off': then
+// only the layout is kept left-to-right, and no language or request is touched.
 //
 // Prepended to the renderer bundles with the RTL payload. Only the claude.ai top
 // frame of a preload with require('electron') acts; everywhere else this is a no-op.
@@ -195,12 +199,11 @@
         // ---- page wiring (claude.ai MAIN world) -------------------------------------
         try {
             if (typeof window === 'undefined' || window.top !== window) return;
-            if (location.hostname !== 'claude.ai' || typeof window.fetch !== 'function') return;
+            if (location.hostname !== 'claude.ai') return;
             if (window.__claudeRtlHebrewUi) return;
             Object.defineProperty(window, '__claudeRtlHebrewUi', { value: true });
         } catch (_) { return; }
         var mode = normalizeMode(cfg && cfg.mode);
-        if (mode === 'off') return;
 
         // For an RTL interface language claude.ai sets <html dir="rtl">, which moves the
         // sidebar to the right whatever the app locale is. With the window layout option
@@ -229,7 +232,8 @@
                 mo.observe(document, { childList: true, subtree: true });
             }
         }
-        try { if (cfg.keepLtr) keepLayoutLtr(); } catch (_) {}
+        try { if (cfg && cfg.keepLtr) keepLayoutLtr(); } catch (_) {}
+        if (mode === 'off' || typeof window.fetch !== 'function') return;
 
         var store = null;
         try { store = window.localStorage; } catch (_) {}
@@ -297,23 +301,25 @@
             return c === null || c.indexOf(LOCALE) >= 0;
         }
 
-        // Answers the picker's "save Hebrew" request in the page (see isLocaleOnlyUpdate);
-        // on any trouble the real request goes out and the app reports its own error.
+        // Sends the picker's "save Hebrew" request (see isLocaleOnlyUpdate) and, only if
+        // the server refuses the value (400/422), answers it in the page instead. Any
+        // other result, or trouble reading the profile, reaches the app as it is.
         function answerLocaleUpdate(self, args, url, init) {
-            var real = function () { return nativeFetch.apply(self, args); };
-            try {
-                var h = new Headers(init.headers || undefined);
-                h.delete('content-type');
-                return nativeFetch.call(self, url, { method: 'GET', headers: h, credentials: init.credentials || 'same-origin' })
-                    .then(function (res) {
-                        if (!res.ok) return real();
-                        return res.text().then(function (text) {
-                            var body = profileWithLocale(text);
-                            return body === null ? real()
+            return nativeFetch.apply(self, args).then(function (refused) {
+                if (refused.status !== 400 && refused.status !== 422) return refused;
+                var keep = function () { return refused; };
+                try {
+                    var h = new Headers(init.headers || undefined);
+                    h.delete('content-type');
+                    return nativeFetch.call(self, url, { method: 'GET', headers: h, credentials: init.credentials || 'same-origin' })
+                        .then(function (res) { return res.ok ? res.text() : null; })
+                        .then(function (text) {
+                            var body = text === null ? null : profileWithLocale(text);
+                            return body === null ? refused
                                 : new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
-                        });
-                    }, real);
-            } catch (_) { return real(); }
+                        }).catch(keep);
+                } catch (_) { return refused; }
+            });
         }
 
         var wrapped = function fetch(input, init) {

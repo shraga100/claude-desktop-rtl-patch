@@ -246,7 +246,7 @@ test('injected renderer payload unlocks Hebrew in the main world of a claude.ai 
 
 const PROFILE = { uuid: 'acc', full_name: 'Test', locale: 'en-US' };
 
-function fakePage({ host = 'claude.ai', mode = 'menu', ls = {}, body, catalogs = 'de-DE:a.b,he:c.d', top = true, profileStatus = 200 } = {}) {
+function fakePage({ host = 'claude.ai', mode = 'menu', ls = {}, body, catalogs = 'de-DE:a.b,he:c.d', top = true, profileStatus = 200, saveStatus = 400 } = {}) {
     const store = new Map(Object.entries(ls));
     const calls = [];
     const window = {};
@@ -263,7 +263,7 @@ function fakePage({ host = 'claude.ai', mode = 'menu', ls = {}, body, catalogs =
             if (method === 'GET') {
                 return new Response(JSON.stringify(PROFILE), { status: profileStatus, headers: { 'content-type': 'application/json' } });
             }
-            return new Response('{"type":"error"}', { status: 400, headers: { 'content-type': 'application/json' } });
+            return new Response(saveStatus === 200 ? '{"saved":true}' : '{"type":"error"}', { status: saveStatus, headers: { 'content-type': 'application/json' } });
         }
         return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
     };
@@ -290,14 +290,30 @@ test('wiring: auto mode picks Hebrew before first paint and keeps it over the ac
     assert.equal((await res.json()).locale, 'he');
 });
 
-test('wiring: picking Hebrew in the picker is answered in the page, the account is not written', async () => {
+test('wiring: a refused Hebrew save is answered in the page', async () => {
     const page = fakePage({ body: '{}' });
     const res = await page.window.fetch('/api/account_profile', {
         method: 'PUT', body: '{"locale":"he"}', headers: { 'content-type': 'application/json' }, credentials: 'include',
     });
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), Object.assign({}, PROFILE, { locale: 'he' }));
-    assert.deepEqual(page.calls.map((c) => c.method), ['GET'], 'only a read went to the server');
+    assert.deepEqual(page.calls.map((c) => c.method), ['PUT', 'GET']);
+});
+
+test('wiring: once the server accepts Hebrew, its own answer is used', async () => {
+    const page = fakePage({ body: '{}', saveStatus: 200 });
+    const res = await page.window.fetch('/api/account_profile', { method: 'PUT', body: '{"locale":"he"}' });
+    assert.deepEqual(await res.json(), { saved: true });
+    assert.deepEqual(page.calls.map((c) => [c.method, c.body]), [['PUT', '{"locale":"he"}']]);
+});
+
+test('wiring: other failures of the save (signed out, server error) are not hidden', async () => {
+    for (const saveStatus of [401, 403, 429, 500]) {
+        const page = fakePage({ body: '{}', saveStatus });
+        const res = await page.window.fetch('/api/account_profile', { method: 'PUT', body: '{"locale":"he"}' });
+        assert.equal(res.status, saveStatus);
+        assert.deepEqual(page.calls.map((c) => c.method), ['PUT']);
+    }
 });
 
 test('wiring: other profile updates still reach the server', async () => {
@@ -307,11 +323,11 @@ test('wiring: other profile updates still reach the server', async () => {
     assert.deepEqual(page.calls.map((c) => c.method), ['PUT', 'PUT']);
 });
 
-test('wiring: if reading the profile fails, the real request goes out', async () => {
+test('wiring: if reading the profile fails, the refusal reaches the app', async () => {
     const page = fakePage({ body: '{}', profileStatus: 500 });
     const res = await page.window.fetch('/api/account_profile', { method: 'PUT', body: '{"locale":"he"}' });
     assert.equal(res.status, 400);
-    assert.deepEqual(page.calls.map((c) => c.method), ['GET', 'PUT']);
+    assert.deepEqual(page.calls.map((c) => c.method), ['PUT', 'GET']);
 });
 
 test('wiring: no Hebrew catalog on the page: the picker request is left alone', async () => {
@@ -341,10 +357,11 @@ function fakeDom(keepLtr, mode = 'menu') {
         documentElement: html, querySelector: () => null,
         createElement: () => ({}), head: { prepend: (el) => added.push(el) },
     };
-    const window = { HTMLElement, fetch: async () => new Response('{}'), localStorage: null };
+    const fetch = async () => new Response('{}');
+    const window = { HTMLElement, fetch, nativeFetch: fetch, localStorage: null };
     window.top = window;
     loadFn({ window, document, location: { hostname: 'claude.ai', href: 'https://claude.ai/new' } })({ mode, keepLtr });
-    return { html, other: new HTMLElement(), added };
+    return { html, other: new HTMLElement(), added, window };
 }
 
 test('keepLtr: the page itself is not turned RTL, other elements still are', () => {
@@ -359,12 +376,24 @@ test('keepLtr: the page itself is not turned RTL, other elements still are', () 
     assert.match(added[0].textContent, /^@layer claude-rtl-ltr-layout\{/);
 });
 
-test('keepLtr: without the option, or with the Hebrew interface off, nothing changes', () => {
-    for (const page of [fakeDom(false), fakeDom(true, 'off')]) {
+test('keepLtr: without the option nothing changes', () => {
+    for (const page of [fakeDom(false), fakeDom(false, 'off')]) {
         page.html.dir = 'rtl';
         assert.equal(page.html.dir, 'rtl');
         assert.equal(page.added.length, 0);
     }
+});
+
+test('keepLtr: works with the Hebrew interface off, without touching requests', () => {
+    const { html, added, window } = fakeDom(true, 'off');
+    html.dir = 'rtl';
+    assert.equal(html.dir, '');
+    assert.equal(added.length, 1);
+    assert.equal(window.fetch, window.nativeFetch);
+});
+
+test('patch.ps1 injects the code for the window layout option alone too', () => {
+    assert.match(PATCH, /if \(\$HebrewUiState -ne 'off' -or \$EnLocale -ne 'off'\) \{\n\s+\$keepLtr = /);
 });
 
 test('keepLtr: the placeholder is off until patch.ps1 replaces it', () => {
