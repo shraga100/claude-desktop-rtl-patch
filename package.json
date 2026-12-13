@@ -1,7 +1,7 @@
 {
   "name": "claude-desktop-rtl-patch",
   "version": "1.0.0",
-  "description": "RTL (Hebrew/Arabic) + math/table support patch for Claude Desktop on Windows. JS detection core, unit-tested and built into patch.ps1.",
+  "description": "RTL (Hebrew/Arabic) + math/table support patch for Claude Desktop on Windows and macOS. JS detection core, unit-tested and built into patch.ps1.",
   "license": "MIT",
   "private": true,
   "scripts": {

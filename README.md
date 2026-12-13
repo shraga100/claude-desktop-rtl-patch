@@ -70,8 +70,8 @@ A UAC prompt will appear. Click **Yes** to grant administrator privileges. The p
 | **Node.js** | Node 22.12 or newer ([nodejs.org](https://nodejs.org/)), used to patch the app archive locally. `npx` is used only by a rare fallback |
 | **Administrator** | The installer elevates automatically via UAC |
 
-> [!IMPORTANT]
-> **Windows only.** On macOS, use [soguy's Mac patch](https://github.com/soguy/claude-desktop-rtl-mac) instead. *(I haven't personally tested the Mac version, use at your own risk.)*
+> [!NOTE]
+> **On macOS?** See [macOS (experimental)](#-macos-experimental) below.
 
 ---
 
@@ -248,6 +248,55 @@ Good to know:
 - **Your settings stay yours:** your own hooks, settings and `CLAUDE.md` text are kept, and a value you set is never replaced. If you already have Hebrew hooks, a `hebrew` output style or a language section of your own, that part is skipped. The first change to `settings.json` keeps a copy of it as `settings.json.before-claude-rtl`.
 - **Takes effect** in new Claude Code sessions. Each hook run takes a few hundredths of a second, so running after every tool call costs nothing noticeable. The hooks use the `node.exe` the patch found; if you move or reinstall Node elsewhere, apply the patch again.
 - **Turning it off:** **F** in the menu (or `-ClaudeCodeHebrew off`), then apply; removing the patch (**2**) also takes it away. Only what the patch added is removed.
+
+---
+
+## 🍎 macOS (experimental)
+
+`patch-mac.sh` applies the same fix to Claude Desktop on a Mac. It uses the same sources as `patch.ps1` (the text-direction engine, the font, the Hebrew interface and Claude Code in Hebrew), so the result in Claude is the same.
+
+**You need** Node.js 22.12 or newer (`brew install node`) and a copy of this repo:
+
+```sh
+git clone https://github.com/shraga100/claude-desktop-rtl-patch
+cd claude-desktop-rtl-patch
+./patch-mac.sh
+```
+
+**Prefer a window?** Build the patcher app (needs the Xcode command line tools: `xcode-select --install`):
+
+```sh
+mac/build-app.sh --install
+```
+
+That puts **Claude RTL Patcher** in `~/Applications`: the same options as the Windows window, in English or Hebrew, with Apply and Remove buttons and a log. The first time you apply, macOS may ask you to allow it under **App Management**; the window has a button that opens that setting.
+
+The script quits Claude, patches it and starts it again. If macOS refuses the write, allow your terminal app under **System Settings → Privacy & Security → App Management** and run it again.
+
+| You want | Command |
+| :--- | :--- |
+| Text direction fix (the default) | `./patch-mac.sh` |
+| Add a font for Hebrew letters | `./patch-mac.sh --font "Heebo" --font-scope hebrew` |
+| Claude's interface in Hebrew | `./patch-mac.sh --hebrew-ui auto` |
+| Claude Code answers in Hebrew | `./patch-mac.sh --claude-code-hebrew on` |
+| Keep the window left-to-right (Claude in English) | `./patch-mac.sh --keep-ltr on` |
+| See whether Claude is patched | `./patch-mac.sh status` |
+| Put back the original Claude | `./patch-mac.sh restore` |
+| All options | `./patch-mac.sh --help` |
+
+Options are saved and reused the next time you run it. `--keep-ltr` (option C) works differently on a Mac: it sets Claude's own language in macOS (the same as **System Settings → General → Language & Region → Applications**), so Claude.app isn't changed for it and it survives updates. It only matters when Hebrew or Arabic comes first in your system languages. Option D (browser fingerprint fix) is Windows-only for now.
+
+**How it works, and what that costs.** The script backs up Claude's original files to `~/Library/Application Support/Claude RTL Patch`, patches `app.asar`, updates its hash in `Info.plist` and re-signs Claude.app with a local signature, because any change breaks Anthropic's. That has side effects while the patch is applied:
+
+- **Updates:** Claude's built-in updater may refuse to update an app that isn't signed by Anthropic. Run `./patch-mac.sh restore` before updating (or reinstall Claude from [claude.ai/download](https://claude.ai/download)), then patch again.
+- **Permissions:** macOS may ask again for permissions you gave Claude (microphone, screen recording, files).
+- **Keychain:** on the first start after patching, macOS may ask whether Claude may use **Claude Safe Storage** in your keychain. Click **Always Allow**, or Claude may sign you out.
+- **Passkeys and security keys** inside Claude need Anthropic's signature, so they don't work while Claude is patched.
+
+`restore` puts the original files back exactly, and Anthropic's signature verifies again.
+
+> [!TIP]
+> Another Mac option is [soguy's Mac patch](https://github.com/soguy/claude-desktop-rtl-mac).
 
 ---
 
