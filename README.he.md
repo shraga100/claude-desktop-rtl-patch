@@ -71,7 +71,7 @@ irm https://raw.githubusercontent.com/shraga100/claude-desktop-rtl-patch/main/in
 | **Node.js** | גרסה 22.12 ומעלה ([nodejs.org](https://nodejs.org/)), משמשת לעריכה מקומית של ארכיון האפליקציה. `npx` נדרש רק למנגנון גיבוי נדיר |
 | **הרשאות מנהל** | המתקין מבקש אותן אוטומטית דרך UAC |
 
-**⚠️ חשוב:** Windows בלבד. ב-macOS השתמשו בתיקון של [soguy](https://github.com/soguy/claude-desktop-rtl-mac) במקום. *(לא בדקתי את גרסת ה-Mac בעצמי, השימוש על אחריותכם.)*
+**ב-macOS:** יש גרסה ניסיונית, `patch-mac.sh`. הוראות, אפשרויות ומגבלות (עדכונים, הרשאות) מופיעות [ב-README באנגלית](README.md#-macos-experimental). אפשרות נוספת: התיקון של [soguy](https://github.com/soguy/claude-desktop-rtl-mac).
 
 ---
 

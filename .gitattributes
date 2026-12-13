@@ -15,3 +15,9 @@ tools/*.ps1     text eol=lf
 
 # Embedded in patch.ps1 byte for byte.
 *.ttf           binary
+
+# macOS patcher: a shell script and a Node script with a shebang; CRLF breaks both.
+patch-mac.sh    text eol=lf
+mac/*.cjs       text eol=lf
+mac/gui/*.swift text eol=lf
+mac/*.sh        text eol=lf
