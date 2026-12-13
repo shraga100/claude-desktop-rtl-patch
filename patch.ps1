@@ -126,70 +126,23 @@ $RTL_INJECTION_CODE = @'
     if (window.__claudeRtlInit) return;
     window.__claudeRtlInit = true;
     try {
-        // --- WHAT CLAUDE DOES, AND WHAT IS LEFT FOR US ---
-        // Measured 2026-12 on the Chat and Code tabs (docs/rtl-relevance-report.md):
-        // Claude directs paragraphs, headings, quotes, lists, tables, user messages, the
-        // message box (per line) and chat titles, and keeps code, math and arithmetic LTR.
-        // It decides by the FIRST strong letter, so a Hebrew block that opens with a Latin
-        // word or a URL, a list whose first item does, and a table whose first header does,
-        // all come out LTR. This payload corrects only those blocks.
-        //
-        // Rules: a block Claude already made RTL is never touched; only attributes are
-        // written, never text or nodes (React owns them); live editors are left alone
-        // (issue #33). MANAGED_FLAG marks a dir we set and stores the one it replaced.
-        var MANAGED_FLAG = 'data-rtl-managed';
-        var INNER_FLAG = 'data-rtl-inner';
-        var SPLIT_FLAG = 'data-rtl-split';
-        var BLOCK_SEL = 'p,h1,h2,h3,h4,h5,h6,blockquote,dt,dd,summary,figcaption';
-        var LIST_SEL = 'ul,ol';
-        var LEAF_SEL = 'span,div,a,button,label';
-        var SKIP_SEL = '[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"],.ProseMirror,[role="textbox"],pre,code,.katex,svg,script,style';
-
-        // Optional custom text font (issue #39). patch.ps1 splices a sanitized,
-        // locally-installed family name over the placeholder at patch time ('' = off),
-        // plus a scope: 'arabic' | 'hebrew' | 'all' (which glyphs the font covers).
-        // The guards keep unreplaced placeholders from leaking into live values.
-        var CUSTOM_FONT = '__RTL_CUSTOM_FONT__';
-        if (CUSTOM_FONT.indexOf('__') === 0) CUSTOM_FONT = '';
-        var CUSTOM_FONT_SCOPE = '__RTL_CUSTOM_FONT_SCOPE__';
-        if (CUSTOM_FONT_SCOPE.indexOf('__') === 0) CUSTOM_FONT_SCOPE = 'arabic';
-        // Where the font is switched on: 'everywhere' (always, over Claude's own font
-        // choice) or 'settings' (only when Claude's Settings > Appearance > Interface
-        // font is "System"). Anything else, unreplaced included, is 'everywhere'.
-        var CUSTOM_FONT_PLACEMENT = '__RTL_CUSTOM_FONT_PLACEMENT__';
-        if (CUSTOM_FONT_PLACEMENT !== 'settings') CUSTOM_FONT_PLACEMENT = 'everywhere';
-        // 'off' (patch.ps1 -Rtl off): only the custom font is applied, and text
-        // direction is left to Claude. Anything else, unreplaced included, is on.
-        var RTL_TEXT = '__RTL_TEXT_MODE__' !== 'off';
-
-        function setAttr(el, name, value) {
-            if (el.getAttribute(name) !== value) el.setAttribute(name, value);
-        }
-
-        function stampRtl(el) {
-            if (el.getAttribute('dir') === 'rtl') return;
-            el.setAttribute(MANAGED_FLAG, el.getAttribute('dir') || '');
-            el.setAttribute('dir', 'rtl');
-        }
-
-        function unstamp(el) {
-            if (!el.hasAttribute(MANAGED_FLAG)) return;
-            var was = el.getAttribute(MANAGED_FLAG);
-            el.removeAttribute(MANAGED_FLAG);
-            if (was) el.setAttribute('dir', was); else el.removeAttribute('dir');
-        }
-
-        // Already RTL, and not because of us: Claude got it right.
-        function isNativeRtl(el) {
-            return !el.hasAttribute(MANAGED_FLAG) && getComputedStyle(el).direction === 'rtl';
-        }
-
-        // --- PURE DETECTION CORE (inlined from src/rtl-core.js by build-payload.ps1) ---
+        // The RTL fix itself (detection core + DOM layer) is shared with the Chrome
+        // extension: shared/rtl-core.js and shared/rtl-dom.js, inlined here by
+        // tools/build-payload.ps1. This wrapper adds the custom font and the switches
+        // patch.ps1 splices in.
+        // --- SHARED RTL (inlined from shared/ by build-payload.ps1) ---
         // rtl-core.js -- pure, DOM-free RTL detection logic.
 //
-// SOURCE OF TRUTH for the detection engine. tools/build-payload.ps1 inlines this
-// file into the injected IIFE inside patch.ps1 (stripping the module.exports guard
-// at the bottom); test/rtl-core.test.js requires it directly. Keep it DOM-free.
+// SHARED SOURCE OF TRUTH for both products: the Claude Desktop patch and the Chrome
+// extension (extension/). Each build inlines this file, followed by shared/rtl-dom.js,
+// at the __RTL_SHARED__ marker of its own wrapper:
+//   - tools/build-payload.ps1 into src/rtl-payload.js, then into patch.ps1 (the
+//     module.exports guard at the bottom is stripped);
+//   - extension/tools/build.mjs into extension/src/rtl.js (the guard is kept, so
+//     extension/test/dist.check.js can run the unit tests on the minified build).
+// test/rtl-core.test.js and test/rtl-text.test.js require it directly.
+// Keep it DOM-free, and ASCII-only: patch.ps1 embeds it in a here-string that
+// PowerShell 5.1 reads in the ANSI code page.
 'use strict';
 
 // Strong-RTL code-point ranges, [lo, hi] inclusive. Covers living RTL scripts plus
@@ -214,7 +167,7 @@ var RTL_RANGES = [
     [0x2067, 0x2067], // Right-to-Left Isolate (RLI)
     [0xFB1D, 0xFB4F], // Hebrew presentation forms
     [0xFB50, 0xFDFF], // Arabic presentation forms-A
-    [0xFE70, 0xFEFF], // Arabic presentation forms-B
+    [0xFE70, 0xFEFE], // Arabic presentation forms-B (FEFF is the BOM, not a letter)
     [0x10800, 0x1083F], // Cypriot Syllabary block (incl. early RTL scripts)
     [0x10840, 0x1085F], // Imperial Aramaic
     [0x10A00, 0x10A5F], // Kharoshthi
@@ -254,15 +207,27 @@ function firstStrong(text) {
     return null;
 }
 
+// A Latin token with a digit or an underscore (mod_bcg729, G.729A, MP3, node_modules)
+// is a name, not a word of English prose: its letters would outvote a Hebrew sentence
+// that only mentions it. Matched as whole tokens, then tested: one pattern for "a token
+// holding a digit" backtracks quadratically on a long token without one.
+var LATIN_TOKEN = /[\w.\-]+/g;
+var CODE_WORD = /[\d_]/;
+
 // Share of RTL letters among all letters (RTL + Latin), 0..1; 0 when there are none.
+// Names (CODE_WORD) do not vote.
 function rtlShare(text) {
     if (!text) return 0;
-    var r = 0, l = 0;
-    for (var i = 0; i < text.length;) {
-        var cp = text.codePointAt(i);
+    var r = 0, l = 0, i, cp;
+    for (i = 0; i < text.length;) {
+        cp = text.codePointAt(i);
         if (isRTL(cp)) r++;
-        else if ((cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A)) l++;
         i += cp > 0xFFFF ? 2 : 1;
+    }
+    var prose = text.replace(LATIN_TOKEN, function (w) { return CODE_WORD.test(w) ? '' : w; });
+    for (i = 0; i < prose.length; i++) {
+        cp = prose.charCodeAt(i);
+        if ((cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A)) l++;
     }
     return r + l ? r / (r + l) : 0;
 }
@@ -337,119 +302,315 @@ function majorityDir(dirs) {
     if (l > r) return 'ltr';
     return null;
 }
-        // --- END PURE DETECTION CORE ---
 
-        // Text that counts for direction: no code, math or nested lists.
-        function proseText(el) {
-            var out = '';
-            for (var n = el.firstChild; n; n = n.nextSibling) {
-                if (n.nodeType === 3) out += n.nodeValue;
-                else if (n.nodeType === 1) {
-                    if (n.tagName === 'BR') out += '\n';
-                    else if (!/^(CODE|PRE|UL|OL)$/.test(n.tagName) && !n.classList.contains('katex')) out += proseText(n);
-                }
-            }
-            return out;
+// rtl-dom.js -- the DOM layer of the RTL fix, shared by the Claude Desktop patch and
+// the Chrome extension. Inlined right after shared/rtl-core.js (whose functions it
+// uses) by both builds; see the header of rtl-core.js. Defines one name,
+// createRtlFixer, so it cannot clash with the wrapper around it.
+//
+// What Claude does, and what is left for us (measured 2026-12 on the Chat and Code
+// tabs, docs/rtl-relevance-report.md): claude.ai directs paragraphs, headings, quotes,
+// lists, tables, user messages, the message box (per line) and chat titles, and keeps
+// code, math and arithmetic LTR. It decides by the FIRST strong letter, so a Hebrew
+// block that opens with a Latin word or a URL, a list whose first item does, and a
+// table whose first header does, all come out LTR. This corrects only those blocks.
+//
+// Rules: a block Claude already made RTL is never touched; only attributes are
+// written, never text or nodes (React owns them); live editors, code and math are
+// left alone (issue #33).
+//
+// createRtlFixer(names) -> { start(), stop() }
+//   names.managed  attribute marking a dir we set; holds the value it replaced
+//   names.inner    a list item or cell that reads against its list / table
+//   names.split    a block whose lines each pick their own direction
+//   names.styleId  id of the <style> element that gives those attributes effect
+// start() adds the style, fixes the page and watches it; stop() undoes all of it.
+// Both are idempotent. Keep this file ASCII-only (see rtl-core.js).
+function createRtlFixer(names) {
+    var MANAGED = names.managed;
+    var INNER = names.inner;
+    var SPLIT = names.split;
+
+    var BLOCKS = 'p,h1,h2,h3,h4,h5,h6,blockquote,dt,dd,summary,figcaption';
+    var LISTS = 'ul,ol';
+    var CONTAINERS = BLOCKS + ',' + LISTS + ',table';
+    var ALL = CONTAINERS + ',span,div,a,button,label';
+    var SKIP = '[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"],' +
+        '.ProseMirror,[role="textbox"],pre,code,.katex,svg,script,style';
+
+    var CSS = [
+        '[' + MANAGED + '][dir="rtl"]{direction:rtl!important;unicode-bidi:isolate!important}',
+        // Lines in both scripts: each line picks its own side.
+        '[' + SPLIT + ']{unicode-bidi:plaintext!important;text-align:start!important;padding-inline-end:0!important}',
+        // Reading order follows the item, alignment stays with the list / table.
+        '[' + INNER + '^="ltr"]{unicode-bidi:plaintext!important}',
+        '[' + INNER + '="ltr-start"]{text-align:right!important}',
+        '[' + INNER + '^="rtl"]{direction:rtl!important}',
+        '[' + INNER + '="rtl-start"]{text-align:left!important}',
+        '[' + INNER + ']>ul,[' + INNER + ']>ol{text-align:start!important}',
+        // Blocks turned RTL must not pull their code along.
+        '[' + MANAGED + '] pre{direction:ltr!important;text-align:left!important}'
+    ].join('\n');
+
+    function stamp(el) {
+        if (el.getAttribute('dir') === 'rtl') return;
+        el.setAttribute(MANAGED, el.getAttribute('dir') || '');
+        el.setAttribute('dir', 'rtl');
+    }
+
+    function unstamp(el) {
+        if (!el.hasAttribute(MANAGED)) return;
+        var was = el.getAttribute(MANAGED);
+        el.removeAttribute(MANAGED);
+        if (was) el.setAttribute('dir', was);
+        else el.removeAttribute('dir');
+    }
+
+    // Already RTL, and not because of us: Claude got it right.
+    function isNativeRtl(el) {
+        if (el.hasAttribute(MANAGED)) return false;
+        var dir = el.getAttribute('dir');
+        if (dir === 'rtl' || dir === 'ltr') return dir === 'rtl';
+        return getComputedStyle(el).direction === 'rtl';
+    }
+
+    // The nearest dir around an element, ignoring the page-wide one on <html> / <body>.
+    function dirHost(el) {
+        var host = el.parentElement && el.parentElement.closest('[dir]');
+        return host && host !== document.documentElement && host !== document.body ? host : null;
+    }
+
+    // Text that counts for direction: no code, math or nested lists, and no inline span
+    // with its own dir (the source chips, "github", are <span dir="auto">): the browser
+    // isolates those from the block's direction, so they must not vote either.
+    function proseText(el) {
+        var out = '';
+        for (var n = el.firstChild; n; n = n.nextSibling) {
+            if (n.nodeType === 3) out += n.nodeValue;
+            else if (n.nodeType !== 1) continue;
+            else if (n.tagName === 'BR') out += '\n';
+            else if (!n.matches('code,pre,ul,ol,.katex,span[dir]')) out += proseText(n);
         }
+        return out;
+    }
 
-        function fixBlock(el) {
-            if (el.closest(SKIP_SEL) || isNativeRtl(el)) return;
-            // A quote sides with its first paragraph, as in Claude's own rule.
-            var quote = el.tagName === 'BLOCKQUOTE';
-            var text = proseText(quote && el.firstElementChild || el);
-            // Lines in both scripts: no single direction is right, so each line picks its own.
-            if (hasRTL(text) && !quote && text.indexOf('\n') !== -1 && hasMixedLines(text)) {
-                unstamp(el);
-                setAttr(el, SPLIT_FLAG, '1');
-                return;
-            }
-            el.removeAttribute(SPLIT_FLAG);
-            if (textDir(text, el.hasAttribute(MANAGED_FLAG)) === 'rtl') stampRtl(el); else unstamp(el);
+    // The block right before (else after) a list reads RTL: the list belongs to it.
+    function besideRtl(el) {
+        var near = el.previousElementSibling || el.nextElementSibling;
+        return !!near && getComputedStyle(near).direction === 'rtl';
+    }
+
+    function fixBlock(el) {
+        if (isNativeRtl(el)) return;
+        // A quote sides with its first paragraph, as in Claude's own rule.
+        var quote = el.tagName === 'BLOCKQUOTE';
+        var text = proseText((quote && el.firstElementChild) || el);
+        // Lines in both scripts: no single direction is right, so each line picks its own.
+        if (!quote && text.indexOf('\n') !== -1 && hasRTL(text) && hasMixedLines(text)) {
+            unstamp(el);
+            if (!el.hasAttribute(SPLIT)) el.setAttribute(SPLIT, '');
+            return;
         }
+        el.removeAttribute(SPLIT);
+        if (textDir(text, el.hasAttribute(MANAGED)) === 'rtl') stamp(el);
+        else unstamp(el);
+    }
 
-        // An item or cell whose own text runs against its list or table. It keeps its
-        // bullet / column side, only the reading order inside it changes.
-        function setInner(el, dir) {
-            var now = el.getAttribute(INNER_FLAG);
-            if (now && dir && now.indexOf(dir) === 0) return;
-            el.removeAttribute(INNER_FLAG);
-            // "-start": no explicit alignment ("|:-:|"), so hold it to the column's side.
-            if (dir) el.setAttribute(INNER_FLAG, dir + (getComputedStyle(el).textAlign === 'start' ? '-start' : ''));
-        }
+    // An item or cell keeps its bullet / column side; only the order inside it changes.
+    function setInner(el, dir) {
+        var now = el.getAttribute(INNER);
+        if (now && dir && now.indexOf(dir) === 0) return;
+        el.removeAttribute(INNER);
+        // "-start": no explicit alignment ("|:-:|"), so hold it to the column's side.
+        if (dir) el.setAttribute(INNER, dir + (getComputedStyle(el).textAlign === 'start' ? '-start' : ''));
+    }
 
-        function fixList(el) {
-            if (el.closest(SKIP_SEL) || isNativeRtl(el)) return;
-            var items = Array.from(el.children).filter(function(c) { return c.tagName === 'LI'; });
-            var was = el.hasAttribute(MANAGED_FLAG);
-            var dirs = items.map(function(li) { return textDir(proseText(li), was); });
-            var side = majorityDir(dirs);
-            // A tie keeps what we had, or follows the RTL list around this one.
-            if (!side && (was || el.parentElement.closest('[' + MANAGED_FLAG + ']'))) side = 'rtl';
-            var rtl = side === 'rtl' && dirs.indexOf('rtl') !== -1;
-            if (rtl) stampRtl(el); else unstamp(el);
-            items.forEach(function(li, i) { setInner(li, rtl && dirs[i] === 'ltr' ? 'ltr' : null); });
-        }
+    function fixList(el) {
+        if (isNativeRtl(el)) return;
+        var items = Array.prototype.filter.call(el.children, function (c) { return c.tagName === 'LI'; });
+        var was = el.hasAttribute(MANAGED);
+        var dirs = items.map(function (li) { return textDir(proseText(li), was); });
+        var side = majorityDir(dirs);
+        // A tie keeps what we had, or follows the RTL list or the RTL heading /
+        // paragraph around this one.
+        if (!side && (was || el.parentElement.closest('[' + MANAGED + ']') || besideRtl(el))) side = 'rtl';
+        var rtl = side === 'rtl' && dirs.indexOf('rtl') !== -1;
+        if (rtl) stamp(el);
+        else unstamp(el);
+        items.forEach(function (li, i) { setInner(li, rtl && dirs[i] === 'ltr' ? 'ltr' : null); });
+    }
 
-        function fixTable(t) {
-            if (t.closest(SKIP_SEL) || isNativeRtl(t)) return;
-            var rows = Array.from(t.rows);
-            if (!rows.length) return;
-            function dirOf(cell) { return cell ? cellDir(proseText(cell)) : null; }
-            var header = Array.from(rows[0].cells).map(dirOf);
-            var firstCol = rows.slice(1).map(function(r) { return dirOf(r.cells[0]); });
-            var rtl = tableDirFromCells(header, firstCol) === 'rtl';
-            if (rtl) stampRtl(t); else unstamp(t);
-            rows.forEach(function(r) {
-                Array.from(r.cells).forEach(function(cell) {
-                    var d = textDir(proseText(cell));
-                    setInner(cell, d && d !== (rtl ? 'rtl' : 'ltr') ? d : null);
-                });
+    function fixTable(table) {
+        if (isNativeRtl(table)) return;
+        var rows = Array.prototype.slice.call(table.rows);
+        if (!rows.length) return;
+        function dirOf(cell) { return cell ? cellDir(proseText(cell)) : null; }
+        var header = Array.prototype.map.call(rows[0].cells, dirOf);
+        var firstCol = rows.slice(1).map(function (r) { return dirOf(r.cells[0]); });
+        var side = tableDirFromCells(header, firstCol) || 'ltr';
+        if (side === 'rtl') stamp(table);
+        else unstamp(table);
+        rows.forEach(function (row) {
+            Array.prototype.forEach.call(row.cells, function (cell) {
+                var d = textDir(proseText(cell));
+                setInner(cell, d && d !== side ? d : null);
             });
-        }
+        });
+    }
 
-        // The few labels Claude leaves without any dir. Text-only elements, so no icon or
-        // button inside them can change sides.
-        function fixLeaf(el) {
-            if (el.childElementCount || !hasRTL(el.textContent)) { unstamp(el); return; }
-            if (el.closest(SKIP_SEL)) return;
-            var host = el.parentElement && el.parentElement.closest('[dir]');
-            if (host && host !== document.documentElement && host !== document.body) return;
-            if (el.hasAttribute('dir') && !el.hasAttribute(MANAGED_FLAG)) return;
-            if (isNativeRtl(el)) return;
-            if (textDir(el.textContent) === 'rtl') stampRtl(el); else unstamp(el);
+    // The few labels Claude leaves without any dir. Text-only, so no icon can change sides.
+    function fixLeaf(el) {
+        if (el.childElementCount || !hasRTL(el.textContent)) {
+            unstamp(el);
+            return;
         }
+        if (dirHost(el) || (el.hasAttribute('dir') && !el.hasAttribute(MANAGED)) || isNativeRtl(el)) return;
+        if (textDir(el.textContent) === 'rtl') stamp(el);
+        else unstamp(el);
+    }
 
-        // Claude stamps a dir on every block and list of real content, and on the box
-        // around each table. Without one it is interface (the sidebar is a <ul> too), and
-        // flipping that would move icons and menus, so there only plain text is corrected.
-        function fixOne(el) {
-            if (el.matches('table')) {
-                var box = el.parentElement && el.parentElement.closest('[dir]');
-                if (box && box !== document.documentElement && box !== document.body) fixTable(el);
+    // Claude stamps a dir on every block and list of real content, and on the box around
+    // each table. Without one it is interface (the sidebar is a <ul> too), and flipping
+    // that would move icons and menus, so there only plain text is corrected.
+    function fixOne(el) {
+        if (!el.isConnected || el.closest(SKIP)) return;
+        if (el.matches('table')) {
+            if (dirHost(el)) fixTable(el);
+        } else if (el.hasAttribute('dir') && el.matches(LISTS)) fixList(el);
+        else if (el.hasAttribute('dir') && el.matches(BLOCKS)) fixBlock(el);
+        else if (!el.matches(LISTS)) fixLeaf(el);
+    }
+
+    var observer = null;
+
+    function fixAll(elements) {
+        elements.forEach(function (el) {
+            try {
+                fixOne(el);
+            } catch (e) {
+                /* never break the page over one element */
             }
-            else if (el.hasAttribute('dir') && el.matches(LIST_SEL)) fixList(el);
-            else if (el.hasAttribute('dir') && el.matches(BLOCK_SEL)) fixBlock(el);
-            else if (!el.matches(LIST_SEL)) fixLeaf(el);
-        }
+        });
+        if (observer) observer.takeRecords(); // forget the attributes just written
+    }
 
-        var ALL_SEL = [BLOCK_SEL, LIST_SEL, 'table', LEAF_SEL].join(',');
-
-        function injectStyles() {
-            if (document.getElementById('claude-rtl-styles')) return;
-            var s = document.createElement('style');
-            s.id = 'claude-rtl-styles';
-            s.textContent = [
-                '[data-rtl-managed][dir="rtl"]{direction:rtl!important;unicode-bidi:isolate!important}',
-                '[data-rtl-split]{unicode-bidi:plaintext!important;text-align:start!important;padding-inline-end:0!important}',
-                // Reading order follows the item, alignment stays with the list / table.
-                '[data-rtl-inner^="ltr"]{unicode-bidi:plaintext!important}[data-rtl-inner="ltr-start"]{text-align:right!important}',
-                '[data-rtl-inner^="rtl"]{direction:rtl!important}[data-rtl-inner="rtl-start"]{text-align:left!important}',
-                '[data-rtl-inner]>ul,[data-rtl-inner]>ol{text-align:start}',
-                // Blocks we turned RTL must not pull their code along.
-                '[data-rtl-managed] pre{direction:ltr;text-align:left}'
-            ].join('');
-            document.head.appendChild(s);
+    // Observer callbacks run before the browser paints, so fixing right here (no timer)
+    // means a streamed block is never shown in the wrong direction first.
+    function onMutations(records) {
+        var todo = new Set();
+        function add(el) {
+            if (el.matches(ALL)) todo.add(el);
+            // The text also decides for every block, list and table around it.
+            for (var up = el.closest(CONTAINERS); up; up = up.parentElement && up.parentElement.closest(CONTAINERS)) {
+                todo.add(up);
+            }
         }
+        records.forEach(function (r) {
+            var host = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+            if (!host || host.closest(SKIP)) return; // typing: drop editor records right away
+            // Our own writes never get here (see takeRecords in fixAll), so this is
+            // Claude's: if it now says RTL itself, the block is Claude's again.
+            if (r.type === 'attributes' && host.getAttribute('dir') === 'rtl') host.removeAttribute(MANAGED);
+            add(host);
+            r.addedNodes.forEach(function (n) {
+                if (n.nodeType !== 1) return;
+                add(n);
+                n.querySelectorAll(ALL).forEach(function (d) { todo.add(d); });
+            });
+        });
+        fixAll(todo);
+    }
+
+    function addStyle() {
+        if (document.getElementById(names.styleId)) return;
+        var s = document.createElement('style');
+        s.id = names.styleId;
+        s.textContent = CSS;
+        (document.head || document.documentElement).appendChild(s);
+    }
+
+    function start() {
+        if (observer || !document.body) return;
+        addStyle();
+        observer = new MutationObserver(onMutations);
+        // 'dir' too: React may set its own value again on a block we corrected.
+        observer.observe(document.body, {
+            childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['dir']
+        });
+        fixAll(document.querySelectorAll(ALL));
+    }
+
+    function stop() {
+        if (!observer) return;
+        observer.disconnect();
+        observer = null;
+        document.querySelectorAll('[' + MANAGED + ']').forEach(unstamp);
+        [INNER, SPLIT].forEach(function (attr) {
+            document.querySelectorAll('[' + attr + ']').forEach(function (el) { el.removeAttribute(attr); });
+        });
+        var s = document.getElementById(names.styleId);
+        if (s) s.remove();
+    }
+
+    return { start: start, stop: stop, css: CSS };
+}
+        // --- END SHARED RTL ---
+        // Font helpers shared with the extension (shared/font-core.js): FONT_WEIGHTS,
+        // fontLocalSrc, fontMenuLabelCss.
+        // font-core.js -- pure helpers for the custom font, shared by the Claude Desktop
+// patch (src/rtl-payload.js) and the Chrome extension (extension/src/font.js).
+//
+// Both build a font family of their own from a font installed on the computer, one
+// @font-face per weight, and both name the font next to Claude's "System" entry in its
+// font menus. How the family is then put in front of Claude's own fonts differs between
+// the two (the Desktop patch also has an "everywhere" mode), so that stays in each
+// wrapper.
+//
+// Each build inlines this file at the __FONT_SHARED__ marker of its wrapper,
+// without the module.exports guard at the bottom (tools/shared-inline.cjs).
+// Keep it DOM-free and ASCII-only (see shared/rtl-core.js).
+'use strict';
+
+// The weights a font may have, as [style name, CSS weight].
+var FONT_WEIGHTS = [['Thin', 100], ['ExtraLight', 200], ['Light', 300],
+    ['Regular', 400], ['Medium', 500], ['SemiBold', 600], ['Bold', 700],
+    ['ExtraBold', 800], ['Black', 900]];
+
+// The CSS src for one weight of an installed font. local() matches a font's full or
+// PostScript name, never its family name, and the names vary: "Heebo Bold",
+// "Heebo-Bold", or no spaces at all ("Asimon AAA" is installed as AsimonAAA and
+// AsimonAAA-Bold). The regular weight may also go by the bare name.
+function fontLocalSrc(name, style) {
+    var bare = name.replace(/ /g, '');
+    var names = [name + ' ' + style, name + '-' + style, bare + '-' + style];
+    if (style === 'Regular') names = [name].concat(names, bare);
+    return names.filter(function (n, i) { return names.indexOf(n) === i; })
+        .map(function (n) { return 'local("' + n + '")'; }).join(',');
+}
+
+// The "System" entry of Claude's font menus (the item and the closed button) is
+// <span class="block truncate" style="font-family: var(--font-system)">. This adds the
+// font's name after it with CSS only, so no text that React owns is touched.
+function fontMenuLabelCss(name) {
+    return 'span.truncate[style*="var(--font-system)"]::after{content:" \\00b7  ' + name + '"}';
+}
+
+        // Optional custom text font (issue #39). patch.ps1 splices a sanitized,
+        // locally-installed family name over the placeholder at patch time ('' = off),
+        // plus a scope: 'arabic' | 'hebrew' | 'all' (which glyphs the font covers).
+        // The guards keep unreplaced placeholders from leaking into live values.
+        var CUSTOM_FONT = '__RTL_CUSTOM_FONT__';
+        if (CUSTOM_FONT.indexOf('__') === 0) CUSTOM_FONT = '';
+        var CUSTOM_FONT_SCOPE = '__RTL_CUSTOM_FONT_SCOPE__';
+        if (CUSTOM_FONT_SCOPE.indexOf('__') === 0) CUSTOM_FONT_SCOPE = 'arabic';
+        // Where the font is switched on: 'everywhere' (always, over Claude's own font
+        // choice) or 'settings' (only when Claude's Settings > Appearance > Interface
+        // font is "System"). Anything else, unreplaced included, is 'everywhere'.
+        var CUSTOM_FONT_PLACEMENT = '__RTL_CUSTOM_FONT_PLACEMENT__';
+        if (CUSTOM_FONT_PLACEMENT !== 'settings') CUSTOM_FONT_PLACEMENT = 'everywhere';
+        // 'off' (patch.ps1 -Rtl off): only the custom font is applied, and text
+        // direction is left to Claude. Anything else, unreplaced included, is on.
+        var RTL_TEXT = '__RTL_TEXT_MODE__' !== 'off';
 
         // Route glyphs in CUSTOM_FONT_SCOPE to CUSTOM_FONT without touching any other
         // script. Font faces from local() (+ unicode-range for the script-limited scopes)
@@ -462,23 +623,10 @@ function majorityDir(dirs) {
         var CUSTOM_FAM = 'claude-rtl-custom';
         var CUSTOM_FONT_STYLE_ID = 'claude-rtl-custom-font';
 
-        // The scoped family: one CUSTOM_FAM face per weight the font really has.
-        // local() matches a font's full or PostScript name, never its family name, and
-        // the names vary: "Heebo Bold", "Heebo-Bold", or no spaces at all ("Asimon AAA"
-        // is installed as AsimonAAA and AsimonAAA-Bold). Only faces that load are
-        // added: a declared weight whose local() fails makes Chromium drop to the next
-        // family in the stack, while an absent one uses the closest weight (and a
-        // synthetic bold).
-        var CUSTOM_FONT_WEIGHTS = [['Thin', 100], ['ExtraLight', 200], ['Light', 300],
-            ['Regular', 400], ['Medium', 500], ['SemiBold', 600], ['Bold', 700],
-            ['ExtraBold', 800], ['Black', 900]];
-        function customFontSrc(weight) {
-            var bare = CUSTOM_FONT.replace(/ /g, '');
-            var names = [CUSTOM_FONT + ' ' + weight, CUSTOM_FONT + '-' + weight, bare + '-' + weight];
-            if (weight === 'Regular') names = [CUSTOM_FONT].concat(names, bare);
-            return names.filter(function(n, i) { return names.indexOf(n) === i; })
-                .map(function(n) { return 'local("' + n + '")'; }).join(',');
-        }
+        // The scoped family: one CUSTOM_FAM face per weight the font really has, from
+        // its local() names (fontLocalSrc, shared). Only faces that load are added: a
+        // declared weight whose local() fails makes Chromium drop to the next family in
+        // the stack, while an absent one uses the closest weight (and a synthetic bold).
         var customFontAdded = false;
         function addCustomFontFaces() {
             if (customFontAdded || typeof FontFace === 'undefined' || !document.fonts) return;
@@ -490,11 +638,11 @@ function majorityDir(dirs) {
             // 'all' (or anything unknown) -> no unicode-range: the face covers every
             // glyph the font supplies; glyphs it lacks fall through to the next family.
             var range = RANGES[CUSTOM_FONT_SCOPE] || '';
-            CUSTOM_FONT_WEIGHTS.forEach(function(w) {
+            FONT_WEIGHTS.forEach(function(w) {
                 var opts = { weight: String(w[1]) };
                 if (range) opts.unicodeRange = range;
                 try {
-                    new FontFace(CUSTOM_FAM, customFontSrc(w[0]), opts).load().then(
+                    new FontFace(CUSTOM_FAM, fontLocalSrc(CUSTOM_FONT, w[0]), opts).load().then(
                         function(face) { document.fonts.add(face); }, function() {});
                 } catch (e) {}
             });
@@ -549,7 +697,7 @@ function majorityDir(dirs) {
             css.push('html:root:root,html:root:root[data-cjk-order]{--cds-font-system:"' + CUSTOM_FAM + '",' + sys + ' !important}');
             // "System" entry of the font menus (item and closed button): rendered as
             // <span class="block truncate" style="font-family: var(--font-system)">.
-            css.push('span.truncate[style*="var(--font-system)"]::after{content:" \\00b7  ' + CUSTOM_FONT + '"}');
+            css.push(fontMenuLabelCss(CUSTOM_FONT));
             writeCustomFontSheet(css.join(''));
         }
 
@@ -619,7 +767,6 @@ function majorityDir(dirs) {
         }
 
         function init() {
-            if (RTL_TEXT) injectStyles();
             if (CUSTOM_FONT) {
                 var applyFont = CUSTOM_FONT_PLACEMENT === 'settings' ? injectCustomFontSlot : injectCustomFont;
                 applyFont();
@@ -631,39 +778,8 @@ function majorityDir(dirs) {
                 }
             }
             if (!RTL_TEXT) return;
-            document.querySelectorAll(ALL_SEL).forEach(fixOne);
-
-            // Observer callbacks run before the browser paints, so fixing right here (no
-            // timer) means a streamed block is never shown in the wrong direction first.
-            // Only attributes are written, and only when they change, so it can't loop.
-            var obs = new MutationObserver(function(muts) {
-                var todo = new Set();
-                function add(el) {
-                    if (!el || el.nodeType !== 1 || el.closest(SKIP_SEL)) return;
-                    if (el.matches(ALL_SEL)) todo.add(el);
-                    // The text also decides for every block, list and table around it.
-                    var up = el.closest(BLOCK_SEL + ',' + LIST_SEL + ',table');
-                    while (up) {
-                        todo.add(up);
-                        up = up.parentElement && up.parentElement.closest(BLOCK_SEL + ',' + LIST_SEL + ',table');
-                    }
-                }
-                muts.forEach(function(m) {
-                    var host = m.target.nodeType === 1 ? m.target : m.target.parentElement;
-                    // Typing: cut editor records at intake (issue #33).
-                    if (!host || host.closest(SKIP_SEL)) return;
-                    add(host);
-                    m.addedNodes.forEach(function(n) {
-                        if (n.nodeType !== 1) return;
-                        add(n);
-                        n.querySelectorAll(ALL_SEL).forEach(function(d) { todo.add(d); });
-                    });
-                });
-                todo.forEach(fixOne);
-            });
-            // 'dir' too: React may set its own value again on a block we corrected.
-            obs.observe(document.body, { childList: true, subtree: true, characterData: true,
-                                         attributes: true, attributeFilter: ['dir'] });
+            createRtlFixer({ managed: 'data-rtl-managed', inner: 'data-rtl-inner',
+                             split: 'data-rtl-split', styleId: 'claude-rtl-styles' }).start();
         }
 
         if (document.readyState === 'loading') {
@@ -793,102 +909,168 @@ $HEBREW_UI_CODE = @'
     /*HEBREW-UI-BEGIN*/
     function claudeHebrewUi(cfg) {
         'use strict';
-        var LOCALE = 'he';
+        // The pure helpers shared with the Chrome extension (shared/hebrew-ui-core.js:
+        // parseCatalogLocales, isBootstrapUrl, isReleasedList, addLocaleToFeatures,
+        // findFeatures, rewriteBootstrapText, isProfileUrl, isLocaleOnlyUpdate,
+        // profileWithLocale), inlined here by tools/build-payload.ps1. Inside this
+        // function, because the function is serialized into the page.
+        // hebrew-ui-core.js -- pure helpers for unlocking Claude's own Hebrew interface,
+// shared by the Claude Desktop patch (src/hebrew-ui.js) and the Chrome extension
+// (extension/src/main-world.js).
+//
+// claude.ai already ships Anthropic's own Hebrew UI catalog (/i18n/s/he.json); only
+// the language picker leaves it out. The picker offers the base locales plus the
+// GrowthBook "released" list that arrives in GET /edge-api/bootstrap/<org>/app_start.
+// These helpers find that list and add "he" to it, and recognise the picker's request
+// that saves the choice (PUT /api/account_profile {"locale":"he"}), which the server
+// refuses. What each product does with them (modes, localStorage, answering that
+// request) stays in its own wrapper: the two behave differently on purpose.
+//
+// Each build inlines this file at the __HEBREW_UI_SHARED__ marker of its wrapper,
+// without the module.exports guard at the bottom (tools/shared-inline.cjs). In the
+// Desktop patch the wrapper is a function that is serialized into the page's main
+// world, so everything here must stay self-contained: no outside names.
+// Keep it DOM-free and ASCII-only (see shared/rtl-core.js).
+'use strict';
+
+var HEBREW_LOCALE = 'he';
+var BOOTSTRAP_PATH = /^\/edge-api\/bootstrap\/[^\/]+\/app_start$/;
+var PROFILE_PATH = '/api/account_profile';
+
+// Locale codes in <meta name="i18n-catalogs" data-i18n-catalogs="de-DE:a.b,he:c.d">.
+function parseCatalogLocales(attr) {
+    var out = [];
+    if (typeof attr !== 'string') return out;
+    var parts = attr.split(',');
+    for (var i = 0; i < parts.length; i++) {
+        var m = /^([\w-]+):[\w-]+\.[\w-]+$/.exec(parts[i].trim());
+        if (m) out.push(m[1]);
+    }
+    return out;
+}
+
+function isBootstrapUrl(url, base) {
+    try {
+        var u = new URL(String(url), base || 'https://claude.ai/');
+        return u.hostname === 'claude.ai' && BOOTSTRAP_PATH.test(u.pathname);
+    } catch (e) { return false; }
+}
+
+// A "released locales" list always carries the base locales.
+function isReleasedList(v) {
+    if (!Array.isArray(v) || v.indexOf('en-US') < 0 || v.indexOf('de-DE') < 0) return false;
+    for (var i = 0; i < v.length; i++) if (typeof v[i] !== 'string') return false;
+    return true;
+}
+
+// Adds the locale to every "released" list of the GrowthBook features: defaultValue,
+// rule force values and rule variations, so a targeting rule cannot hide it again, and
+// `value`: since 2026-12 the bootstrap may carry features already evaluated, as
+// { value, on, off, source, ruleId }, with no defaultValue or rules at all.
+// Returns { found, changed }: how many lists there were, and how many it changed.
+function addLocaleToFeatures(features, locale) {
+    var res = { found: 0, changed: 0 };
+    if (!features || typeof features !== 'object') return res;
+    function visit(v) {
+        if (v && typeof v === 'object' && isReleasedList(v.released)) {
+            res.found++;
+            if (v.released.indexOf(locale) < 0) { v.released.push(locale); res.changed++; }
+        }
+    }
+    var keys = Object.keys(features);
+    for (var i = 0; i < keys.length; i++) {
+        var f = features[keys[i]];
+        if (!f || typeof f !== 'object') continue;
+        visit(f.defaultValue);
+        visit(f.value);
+        if (Array.isArray(f.rules)) {
+            for (var j = 0; j < f.rules.length; j++) {
+                var r = f.rules[j];
+                if (!r || typeof r !== 'object') continue;
+                visit(r.force);
+                if (Array.isArray(r.variations)) r.variations.forEach(visit);
+            }
+        }
+    }
+    return res;
+}
+
+// The GrowthBook features object of the bootstrap payload, or null.
+function findFeatures(payload) {
+    if (!payload || typeof payload !== 'object') return null;
+    var gb = payload.org_growthbook;
+    if (gb && gb.features && typeof gb.features === 'object') return gb.features;
+    var keys = Object.keys(payload); // fallback if the key is renamed
+    for (var i = 0; i < keys.length; i++) {
+        var v = payload[keys[i]];
+        if (v && typeof v === 'object' && v.features && typeof v.features === 'object') return v.features;
+    }
+    return null;
+}
+
+// Rewrites the app_start bootstrap JSON text.
+//   opts.locale              the locale to unlock (default "he")
+//   opts.catalogLocales      locales the page has catalogs for; if given and the
+//                            locale is not among them, nothing changes
+//   opts.forceAccountLocale  also replace an explicit account locale (top-level
+//                            `locale` string), so the browser's Hebrew choice wins
+// Returns { text, changed, reason }; text is the original when nothing changed.
+function rewriteBootstrapText(text, opts) {
+    opts = opts || {};
+    var locale = opts.locale || HEBREW_LOCALE;
+    function same(reason) { return { text: text, changed: false, reason: reason }; }
+    if (typeof text !== 'string' || text.indexOf('"released"') < 0) return same('no-released');
+    if (Array.isArray(opts.catalogLocales) && opts.catalogLocales.indexOf(locale) < 0) return same('no-catalog');
+    var payload;
+    try { payload = JSON.parse(text); } catch (e) { return same('bad-json'); }
+    var r = addLocaleToFeatures(findFeatures(payload), locale);
+    if (!r.found) return same('no-feature');
+    var localeChanged = false;
+    if (opts.forceAccountLocale && typeof payload.locale === 'string' && payload.locale !== locale) {
+        payload.locale = locale;
+        localeChanged = true;
+    }
+    if (!r.changed && !localeChanged) return same('already');
+    return { text: JSON.stringify(payload), changed: true, reason: 'ok' };
+}
+
+function isProfileUrl(url, base) {
+    try {
+        var u = new URL(String(url), base || 'https://claude.ai/');
+        return u.hostname === 'claude.ai' && u.pathname === PROFILE_PATH;
+    } catch (e) { return false; }
+}
+
+// True for a profile update that sets the locale to `locale` (default "he") and
+// nothing else: the language picker's save request.
+function isLocaleOnlyUpdate(method, bodyText, locale) {
+    var m = String(method || '').toUpperCase();
+    if ((m !== 'PUT' && m !== 'PATCH') || typeof bodyText !== 'string') return false;
+    var body;
+    try { body = JSON.parse(bodyText); } catch (e) { return false; }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+    var keys = Object.keys(body);
+    return keys.length === 1 && keys[0] === 'locale' && body.locale === (locale || HEBREW_LOCALE);
+}
+
+// The profile JSON with `locale` (default "he"), or null if it is not a JSON object.
+function profileWithLocale(text, locale) {
+    try {
+        var p = JSON.parse(text);
+        if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+        p.locale = locale || HEBREW_LOCALE;
+        return JSON.stringify(p);
+    } catch (e) { return null; }
+}
+
+        var LOCALE = HEBREW_LOCALE;
         var LS_APPLIED = 'claude-rtl-patch:hebrew-ui-applied';
         var LS_PREV = 'claude-rtl-patch:hebrew-ui-prev';
         var SPA_LOCALE = 'spa:locale';
         var SPA_SOURCE = 'spa:locale-source';
-        var BOOTSTRAP_PATH = /^\/edge-api\/bootstrap\/[^\/]+\/app_start$/;
-        var PROFILE_PATH = '/api/account_profile';
 
-        // ---- pure helpers (unit-tested) ------------------------------------------
+        // ---- pure helpers of this product (unit-tested) ---------------------------
         function normalizeMode(m) { return m === 'auto' || m === 'menu' ? m : 'off'; }
-
-        // Locale codes in <meta name="i18n-catalogs" data-i18n-catalogs="de-DE:a.b,he:c.d">.
-        function parseCatalogLocales(attr) {
-            var out = [];
-            if (typeof attr !== 'string') return out;
-            var parts = attr.split(',');
-            for (var i = 0; i < parts.length; i++) {
-                var m = /^([\w-]+):[\w-]+\.[\w-]+$/.exec(parts[i].trim());
-                if (m) out.push(m[1]);
-            }
-            return out;
-        }
-
-        function isBootstrapUrl(url, base) {
-            try {
-                var u = new URL(String(url), base || 'https://claude.ai/');
-                return u.hostname === 'claude.ai' && BOOTSTRAP_PATH.test(u.pathname);
-            } catch (_) { return false; }
-        }
-
-        // A "released locales" list always carries the base locales.
-        function isReleasedList(v) {
-            if (!Array.isArray(v) || v.indexOf('en-US') < 0 || v.indexOf('de-DE') < 0) return false;
-            for (var i = 0; i < v.length; i++) if (typeof v[i] !== 'string') return false;
-            return true;
-        }
-
-        // Adds the locale to every "released" list: defaultValue, rule force values
-        // and rule variations, so a targeting rule cannot hide it again.
-        function addLocaleToFeatures(features, locale) {
-            var res = { found: 0, changed: 0 };
-            if (!features || typeof features !== 'object') return res;
-            function visit(v) {
-                if (v && typeof v === 'object' && isReleasedList(v.released)) {
-                    res.found++;
-                    if (v.released.indexOf(locale) < 0) { v.released.push(locale); res.changed++; }
-                }
-            }
-            var keys = Object.keys(features);
-            for (var i = 0; i < keys.length; i++) {
-                var f = features[keys[i]];
-                if (!f || typeof f !== 'object') continue;
-                visit(f.defaultValue);
-                if (Array.isArray(f.rules)) {
-                    for (var j = 0; j < f.rules.length; j++) {
-                        var r = f.rules[j];
-                        if (!r || typeof r !== 'object') continue;
-                        visit(r.force);
-                        if (Array.isArray(r.variations)) r.variations.forEach(visit);
-                    }
-                }
-            }
-            return res;
-        }
-
-        function findFeatures(payload) {
-            if (!payload || typeof payload !== 'object') return null;
-            var gb = payload.org_growthbook;
-            if (gb && gb.features && typeof gb.features === 'object') return gb.features;
-            var keys = Object.keys(payload); // fallback if the key is renamed
-            for (var i = 0; i < keys.length; i++) {
-                var v = payload[keys[i]];
-                if (v && typeof v === 'object' && v.features && typeof v.features === 'object') return v.features;
-            }
-            return null;
-        }
-
-        // opts: { catalogs: [..] | null, localChoice: 'he'|other|null }.
-        // Returns { text, changed, reason }; text is the original when unchanged.
-        function rewriteBootstrapText(text, opts) {
-            opts = opts || {};
-            function same(reason) { return { text: text, changed: false, reason: reason }; }
-            if (typeof text !== 'string' || text.indexOf('"released"') < 0) return same('no-released');
-            if (Array.isArray(opts.catalogs) && opts.catalogs.indexOf(LOCALE) < 0) return same('no-catalog');
-            var payload;
-            try { payload = JSON.parse(text); } catch (_) { return same('bad-json'); }
-            var r = addLocaleToFeatures(findFeatures(payload), LOCALE);
-            if (!r.found) return same('no-feature');
-            var localeChanged = false;
-            if (opts.localChoice === LOCALE && typeof payload.locale === 'string' && payload.locale !== LOCALE) {
-                payload.locale = LOCALE;
-                localeChanged = true;
-            }
-            if (!r.changed && !localeChanged) return same('already');
-            return { text: JSON.stringify(payload), changed: true, reason: 'ok' };
-        }
 
         // localStorage writes before claude.ai's first-paint script picks a locale.
         // "auto" switches to Hebrew ONCE per activation (applyId; remembering the
@@ -922,34 +1104,6 @@ $HEBREW_UI_CODE = @'
                 '{unicode-bidi:plaintext!important}' +
                 H + '::placeholder,' + H + '[contenteditable]::before,' + H + '[contenteditable] ::before{unicode-bidi:plaintext!important}' +
                 H + 'input::placeholder{text-align:left}}';
-        }
-
-        function isProfileUrl(url, base) {
-            try {
-                var u = new URL(String(url), base || 'https://claude.ai/');
-                return u.hostname === 'claude.ai' && u.pathname === PROFILE_PATH;
-            } catch (_) { return false; }
-        }
-
-        // True for a profile update that sets the locale to Hebrew and nothing else.
-        function isLocaleOnlyUpdate(method, bodyText) {
-            var m = String(method || '').toUpperCase();
-            if ((m !== 'PUT' && m !== 'PATCH') || typeof bodyText !== 'string') return false;
-            var body;
-            try { body = JSON.parse(bodyText); } catch (_) { return false; }
-            if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
-            var keys = Object.keys(body);
-            return keys.length === 1 && keys[0] === 'locale' && body.locale === LOCALE;
-        }
-
-        // The profile JSON with locale "he", or null if it is not a JSON object.
-        function profileWithLocale(text) {
-            try {
-                var p = JSON.parse(text);
-                if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
-                p.locale = LOCALE;
-                return JSON.stringify(p);
-            } catch (_) { return null; }
         }
 
         var api = {
@@ -1023,7 +1177,7 @@ $HEBREW_UI_CODE = @'
         }
 
         function rewrite(text) {
-            return rewriteBootstrapText(text, { catalogs: catalogs(), localChoice: lsGet(SPA_LOCALE) });
+            return rewriteBootstrapText(text, { catalogLocales: catalogs(), forceAccountLocale: lsGet(SPA_LOCALE) === LOCALE });
         }
 
         var nativeFetch = window.fetch;
@@ -1109,7 +1263,7 @@ $HEBREW_UI_CODE = @'
 
     // No module.exports here on purpose: this text is also prepended to main-process
     // CommonJS chunks, whose exports must never be touched. The unit tests evaluate
-    // the function between the HEBREW-UI markers instead.
+    // the function between the HEBREW-UI markers instead, with shared/ inlined.
     try {
         if (typeof window === 'undefined' || typeof require !== 'function') return;
         if (window.__claudeRtlHebrewUiPreload) return; // once per window, like the RTL payload
