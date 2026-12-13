@@ -26,7 +26,7 @@ Claude קובע את הכיוון של כל פסקה, רשימה וטבלה לפ
 - **טבלה:** העמודות מתהפכות כשרוב הכותרות בעברית.
 - **שורות בשתי שפות באותה פסקה:** כל שורה לצד שלה.
 
-הוא לא נוגע במה ש-Claude כבר הציג מימין לשמאל, לא משנה טקסט (רק מאפיינים), ולא פועל בתיבת הכתיבה, בקוד ובנוסחאות. המנוע הגיע מ-[claude-desktop-rtl-patch](https://github.com/shraga100/claude-desktop-rtl-patch).
+הוא לא נוגע במה ש-Claude כבר הציג מימין לשמאל, לא משנה טקסט (רק מאפיינים), ולא פועל בתיבת הכתיבה, בקוד ובנוסחאות. המנוע משותף לפאטץ' של Claude Desktop שבשורש המאגר: הקוד נמצא ב-`../shared/rtl-core.js` וב-`../shared/rtl-dom.js`, ו-`tools/build.mjs` משלב אותו בתוך `src/rtl.js`. לכן התוסף רץ רק מהבנייה (`dist/extension`), ותיקון במנוע נכנס לשני המוצרים.
 
 המתג "תיקון עברית שנפתחת באנגלית" בחלון התוסף מדליק ומכבה אותו, מיד ובלי רענון. הוא דלוק כברירת מחדל, ועובד גם כשהממשק באנגלית.
 
@@ -75,13 +75,14 @@ manifest.json          MV3, הרשאות: storage, וגישה ל-claude.ai בל�
 src/background.js      מרענן לשוניות claude.ai פתוחות, פעם אחת, מיד אחרי ההתקנה
 src/main-world.js      רץ בעולם של הדף ב-document_start: עוטף fetch ו-XHR של ה-bootstrap
 src/bridge.js          מעביר את המצב מ-chrome.storage לדף (localStorage)
-src/rtl.js, rtl.css    תיקון כיוון לעברית שנפתחת באנגלית
+src/rtl.js             מתג לתיקון הכיוון; המנוע עצמו ב-../shared, ומשולב בבנייה
 src/font.js            גופן לעברית, דרך "לפי המערכת" בהגדרות של Claude
 popup/                 חלון ההגדרות (בגופן Heebo, מצורף לתוסף)
 icons/                 אייקונים (נוצרים עם tools/make-icons.py)
-test/                  בדיקות יחידה (Node), ובדיקת החבילה המכווצת (dist.check.js)
+test/                  בדיקות יחידה (Node), ובדיקת החבילה המכווצת (dist.check.js).
+                       בדיקות מנוע הכיוון נמצאות ב-../test/rtl-text.test.js
 tools/build.mjs        בונה את החבילה לחנות: מיניפיקציה ו-ZIP
-.github/workflows/     GitHub Action שבונה את ה-ZIP בכל push
+../.github/workflows/extension.yml  GitHub Action שבונה את ה-ZIP בכל push
 store/                 תמונות לחנות, ומקור ה-HTML שלהן ב-store/src
 CHROMEWEBSTORE.md      טקסטים, הרשאות ופרטיות לחנות
 PRIVACY.md             מדיניות פרטיות
@@ -127,7 +128,7 @@ git push origin v1.0.0
 
 **How it works.** Anthropic already ships a complete, official Hebrew UI catalog on claude.ai (about 50,000 strings, the same as German) and full RTL support. Hebrew is only missing from the remote "released locales" list that the app receives in its `app_start` bootstrap. A MAIN-world content script, injected at `document_start`, wraps `fetch` (and XHR, as a fallback) for that one request and adds `"he"` to the list. It finds the list by shape (an array containing `en-US` and `de-DE`), never by a hard-coded hash, and only if the page's `meta[name="i18n-catalogs"]` lists a `he` catalog. In "auto" mode it also sets Claude's own `localStorage['spa:locale']` to `he` before the app boots, and overrides an explicit account locale in the bootstrap so Hebrew wins. Any error returns the original response untouched, so a site change degrades to English.
 
-**Text direction.** Claude directs each block by its first strong letter, so Hebrew paragraphs, lists and tables that open with a Latin word come out left to right. `src/rtl.js` (ported from claude-desktop-rtl-patch) corrects only those, judging by the whole block, and writes only attributes. It never touches blocks Claude got right, the message box, code or math. On by default; a popup switch turns it off live, independently of the interface language.
+**Text direction.** Claude directs each block by its first strong letter, so Hebrew paragraphs, lists and tables that open with a Latin word come out left to right. The engine is shared with the Claude Desktop patch at the root of this repository (`../shared/rtl-core.js`, `../shared/rtl-dom.js`, inlined into `src/rtl.js` by `tools/build.mjs`, so the extension runs from `dist/extension` only). It corrects only those, judging by the whole block, and writes only attributes. It never touches blocks Claude got right, the message box, code or math. On by default; a popup switch turns it off live, independently of the interface language.
 
 **Hebrew font.** The popup offers Heebo (bundled) or any installed font for Hebrew letters. It becomes what Claude's own "System" font shows: Settings → Appearance → Interface font → System · Heebo, and Response font → Match interface for replies. `src/font.js` is CSS only: a Hebrew-only `@font-face` placed in front of `var(--cds-font-system)`. Off by default.
 

@@ -1,8 +1,15 @@
 // rtl-core.js -- pure, DOM-free RTL detection logic.
 //
-// SOURCE OF TRUTH for the detection engine. tools/build-payload.ps1 inlines this
-// file into the injected IIFE inside patch.ps1 (stripping the module.exports guard
-// at the bottom); test/rtl-core.test.js requires it directly. Keep it DOM-free.
+// SHARED SOURCE OF TRUTH for both products: the Claude Desktop patch and the Chrome
+// extension (extension/). Each build inlines this file, followed by shared/rtl-dom.js,
+// at the /*__RTL_SHARED__*/ marker of its own wrapper:
+//   - tools/build-payload.ps1 into src/rtl-payload.js, then into patch.ps1 (the
+//     module.exports guard at the bottom is stripped);
+//   - extension/tools/build.mjs into extension/src/rtl.js (the guard is kept, so
+//     extension/test/dist.check.js can run the unit tests on the minified build).
+// test/rtl-core.test.js and test/rtl-text.test.js require it directly.
+// Keep it DOM-free, and ASCII-only: patch.ps1 embeds it in a here-string that
+// PowerShell 5.1 reads in the ANSI code page.
 'use strict';
 
 // Strong-RTL code-point ranges, [lo, hi] inclusive. Covers living RTL scripts plus
@@ -27,7 +34,7 @@ var RTL_RANGES = [
     [0x2067, 0x2067], // Right-to-Left Isolate (RLI)
     [0xFB1D, 0xFB4F], // Hebrew presentation forms
     [0xFB50, 0xFDFF], // Arabic presentation forms-A
-    [0xFE70, 0xFEFF], // Arabic presentation forms-B
+    [0xFE70, 0xFEFE], // Arabic presentation forms-B (FEFF is the BOM, not a letter)
     [0x10800, 0x1083F], // Cypriot Syllabary block (incl. early RTL scripts)
     [0x10840, 0x1085F], // Imperial Aramaic
     [0x10A00, 0x10A5F], // Kharoshthi
@@ -67,15 +74,25 @@ function firstStrong(text) {
     return null;
 }
 
+// A Latin token with a digit or an underscore (mod_bcg729, G.729A, MP3, node_modules)
+// is a name, not a word of English prose: its letters would outvote a Hebrew sentence
+// that only mentions it.
+var CODE_WORD = /[\w.\-]*[\d_][\w.\-]*/g;
+
 // Share of RTL letters among all letters (RTL + Latin), 0..1; 0 when there are none.
+// Names (CODE_WORD) do not vote.
 function rtlShare(text) {
     if (!text) return 0;
-    var r = 0, l = 0;
-    for (var i = 0; i < text.length;) {
-        var cp = text.codePointAt(i);
+    var r = 0, l = 0, i, cp;
+    for (i = 0; i < text.length;) {
+        cp = text.codePointAt(i);
         if (isRTL(cp)) r++;
-        else if ((cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A)) l++;
         i += cp > 0xFFFF ? 2 : 1;
+    }
+    var prose = text.replace(CODE_WORD, '');
+    for (i = 0; i < prose.length; i++) {
+        cp = prose.charCodeAt(i);
+        if ((cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A)) l++;
     }
     return r + l ? r / (r + l) : 0;
 }

@@ -19,7 +19,6 @@
     {
       "matches": ["https://claude.ai/*"],
       "js": ["src/bridge.js", "src/rtl.js", "src/font.js"],
-      "css": ["src/rtl.css"],
       "run_at": "document_start",
       "all_frames": false
     }

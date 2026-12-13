@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const core = require('../src/rtl-core.js');
+const core = require('../shared/rtl-core.js');
 
 const cp = (s) => s.codePointAt(0);
 

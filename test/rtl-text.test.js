@@ -2,8 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-// CHU_RTL lets test/dist.check.js run the same tests against the minified build.
-const core = require(process.env.CHU_RTL || '../src/rtl.js');
+// The shared RTL core, from the extension's point of view. CHU_RTL lets
+// extension/test/dist.check.js run the same tests against the minified build.
+const core = require(process.env.CHU_RTL || '../shared/rtl-core.js');
 
 test('hasRTL: RTL scripts, astral blocks and bidi marks, not Latin or digits', () => {
   for (const s of ['א', 'hello שלום', 'ا', 'ܐ', 'ހ', 'ߒ', '\u{1E900}', 'abc‏', '‫', '‮', '⁧', 'שׁ']) {

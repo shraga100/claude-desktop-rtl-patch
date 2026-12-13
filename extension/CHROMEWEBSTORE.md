@@ -150,7 +150,7 @@ Notes for the reviewer: to set text direction, the extension looks at the letter
 ## Privacy Policy
 
 **Privacy Policy URL** [REQUIRED]
-⬜ Not yet hosted. The text is ready in `PRIVACY.md`. Once the repository is public, use its GitHub URL (or GitHub Pages).
+⬜ Not yet hosted. The text is ready in `extension/PRIVACY.md` of github.com/shraga100/claude-desktop-rtl-patch (the extension's source moved there, next to the Claude Desktop patch it shares its RTL code with). Once the repository is public, use that file's GitHub URL (or GitHub Pages).
 
 ## Distribution
 

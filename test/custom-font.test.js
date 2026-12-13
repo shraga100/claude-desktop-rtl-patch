@@ -16,16 +16,18 @@ const FONT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._\-]{0,62}$/;
 const FONT_SCOPE_RE = /^(all|arabic|hebrew)$/;
 
 const payload = fs.readFileSync(path.join(__dirname, '..', 'src', 'rtl-payload.js'), 'utf8');
-const core = fs.readFileSync(path.join(__dirname, '..', 'src', 'rtl-core.js'), 'utf8');
+const core = fs.readFileSync(path.join(__dirname, '..', 'shared', 'rtl-core.js'), 'utf8');
+const dom = fs.readFileSync(path.join(__dirname, '..', 'shared', 'rtl-dom.js'), 'utf8');
 
 // Assemble exactly like tools/build-payload.ps1: strip the core's CommonJS
-// guard, inline it at the marker.
+// guard, append the DOM layer, inline both at the marker.
 function assemble() {
     let c = core;
     const guardIdx = c.indexOf('if (typeof module !==');
     if (guardIdx >= 0) c = c.slice(0, guardIdx).trimEnd() + '\n';
-    const marker = '/*__RTL_CORE__*/';
-    assert.ok(payload.includes(marker), 'core marker present in payload');
+    c = c.trimEnd() + '\n\n' + dom;
+    const marker = '/*__RTL_SHARED__*/';
+    assert.ok(payload.includes(marker), 'shared marker present in payload');
     // Function replacement: a string replacement would expand $-patterns in the
     // core (build-payload.ps1 uses .NET String.Replace, which is literal).
     return payload.replace(marker, () => c.trimEnd());
@@ -68,7 +70,7 @@ function runPayload(mode, font) {
         addEventListener(type) { seen.listeners.push(type); }
     };
     const ctx = { document, console: { error() {}, warn() {}, log() {} }, setTimeout() { return 1; }, clearTimeout() {},
-        MutationObserver: function () { seen.observers++; this.observe = () => {}; },
+        MutationObserver: function () { seen.observers++; this.observe = () => {}; this.takeRecords = () => []; },
         Set, Map, Date, Math, getComputedStyle: () => ({}) };
     ctx.window = ctx;
     vm.runInNewContext(code, ctx);

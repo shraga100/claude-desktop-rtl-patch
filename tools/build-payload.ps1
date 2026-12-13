@@ -2,10 +2,13 @@
 .SYNOPSIS
     Assembles the renderer RTL payload from src/ and injects it into patch.ps1.
 .DESCRIPTION
-    Single source of truth for the injected JS is src/rtl-core.js (pure, tested)
-    plus src/rtl-payload.js (DOM layer / IIFE). This script:
-      1. Reads src/rtl-core.js and strips its module.exports guard.
-      2. Inlines that core into src/rtl-payload.js at the /*__RTL_CORE__*/ marker.
+    The RTL fix is shared with the Chrome extension (extension/): shared/rtl-core.js
+    (pure, tested) plus shared/rtl-dom.js (DOM layer) are the single source of truth;
+    src/rtl-payload.js is only this product's wrapper (once-per-window guard, custom
+    font, the switches patch.ps1 splices in). This script:
+      1. Reads shared/rtl-core.js, strips its module.exports guard, and appends
+         shared/rtl-dom.js. Both must be ASCII-only.
+      2. Inlines them into src/rtl-payload.js at the /*__RTL_SHARED__*/ marker.
       3. Validates the assembled blob with `node --check`.
       4. Replaces the region between the CLAUDE RTL PATCH START/END markers inside
          patch.ps1's $RTL_INJECTION_CODE here-string.
@@ -35,7 +38,8 @@
 $ErrorActionPreference = 'Stop'
 
 $repoRoot       = Split-Path -Parent $PSScriptRoot
-$corePath       = Join-Path $repoRoot 'src\rtl-core.js'
+$corePath       = Join-Path $repoRoot 'shared\rtl-core.js'
+$domPath        = Join-Path $repoRoot 'shared\rtl-dom.js'
 $payPath        = Join-Path $repoRoot 'src\rtl-payload.js'
 $helperPath     = Join-Path $repoRoot 'src\asar-patch.cjs'
 $fpPreloadPath  = Join-Path $repoRoot 'src\browser-fp-preload.js'
@@ -47,7 +51,7 @@ $guiStringsPath = Join-Path $repoRoot 'src\patcher-gui-strings.json'
 $guiLogHePath   = Join-Path $repoRoot 'src\patcher-gui-log-he.json'
 $patchPath      = Join-Path $repoRoot 'patch.ps1'
 
-foreach ($p in @($corePath, $payPath, $helperPath, $fpPreloadPath, $fpMainPath, $hebrewUiPath, $ccHelperPath, $ccResDir, $guiStringsPath, $guiLogHePath, $patchPath)) {
+foreach ($p in @($corePath, $domPath, $payPath, $helperPath, $fpPreloadPath, $fpMainPath, $hebrewUiPath, $ccHelperPath, $ccResDir, $guiStringsPath, $guiLogHePath, $patchPath)) {
     if (-not (Test-Path $p)) { Write-Host "Missing: $p" -ForegroundColor Red; exit 1 }
 }
 
@@ -57,14 +61,27 @@ function Read-Lf([string]$path) {
 }
 
 $core = Read-Lf $corePath
+$dom  = Read-Lf $domPath
 $pay  = Read-Lf $payPath
+
+# The shared RTL files are embedded in a here-string that PowerShell 5.1 reads in the
+# ANSI code page, so they must be ASCII-only (the extension's copy has no such limit).
+foreach ($pair in @(@('shared/rtl-core.js', $core), @('shared/rtl-dom.js', $dom))) {
+    if ($pair[1] -match '[^\x00-\x7F]') {
+        Write-Host "$($pair[0]) contains non-ASCII characters - aborting, patch.ps1 untouched." -ForegroundColor Red; exit 1
+    }
+    if ($pair[1] -match "(?m)^'@") {
+        Write-Host "$($pair[0]) has a line starting with '@ (here-string terminator) - aborting." -ForegroundColor Red; exit 1
+    }
+}
 
 # Strip the CommonJS export guard from the core (kept only for unit tests).
 $guardIdx = $core.IndexOf("if (typeof module !==")
 if ($guardIdx -ge 0) { $core = $core.Substring(0, $guardIdx).TrimEnd() + "`n" }
 
-# Inline the core into the payload's placeholder.
-$marker = '/*__RTL_CORE__*/'
+# Inline the core, then the DOM layer, into the payload's placeholder.
+$core = $core.TrimEnd("`n") + "`n`n" + $dom
+$marker = '/*__RTL_SHARED__*/'
 if ($pay.IndexOf($marker) -lt 0) {
     Write-Host "Placeholder $marker not found in rtl-payload.js" -ForegroundColor Red; exit 1
 }

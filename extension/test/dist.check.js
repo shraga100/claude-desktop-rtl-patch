@@ -19,7 +19,7 @@ if (!fs.existsSync(ZIP)) throw new Error(`Build first: ${ZIP} not found`);
 process.env.CHU_CORE = path.join(OUT, 'src', 'main-world.js');
 require('./main-world.test.js');
 process.env.CHU_RTL = path.join(OUT, 'src', 'rtl.js');
-require('./rtl.test.js');
+require('../../test/rtl-text.test.js');
 process.env.CHU_FONT = path.join(OUT, 'src', 'font.js');
 require('./font.test.js');
 process.env.CHU_BACKGROUND = path.join(OUT, 'src', 'background.js');
@@ -60,4 +60,13 @@ test('dist: popup HTML and CSS are minified', () => {
   const css = fs.readFileSync(path.join(OUT, 'popup', 'popup.css'), 'utf8');
   assert.ok(!/\n\s/.test(html), 'HTML still has indentation');
   assert.ok(!/\/\*/.test(css) && !css.includes('\n  '), 'CSS still has comments or indentation');
+});
+
+test('dist: rtl.js carries the shared RTL code, inlined', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'rtl.js'), 'utf8');
+  const built = fs.readFileSync(path.join(OUT, 'src', 'rtl.js'), 'utf8');
+  assert.ok(src.includes('/*__RTL_SHARED__*/'), 'the source keeps the marker');
+  assert.ok(!built.includes('__RTL_SHARED__'), 'the build has no marker left');
+  assert.match(built, /data-chu-rtl/);
+  assert.match(built, /MutationObserver/);
 });
