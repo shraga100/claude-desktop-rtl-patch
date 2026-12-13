@@ -37,7 +37,7 @@
 
 איך מתחילים:
 1. מתקינים את התוסף.
-2. פותחים או מרעננים את claude.ai. האתר נפתח בעברית.
+2. זהו. claude.ai נפתח בעברית, ולשוניות שכבר היו פתוחות נטענות מחדש לבד.
 3. רוצים לחזור לאנגלית? לוחצים על סמל התוסף ובוחרים "כבוי".
 
 פרטיות:
@@ -65,6 +65,8 @@ What you get:
 • Text direction fix in chats: Hebrew paragraphs, lists and tables that open with an English word are shown right to left. One click turns it off
 • A font for Hebrew: Heebo, included, or any font installed on your computer. Pick it in the popup and turn it on in Claude's appearance settings
 • "עברית" listed in Claude's own language picker
+
+Hebrew is on as soon as you install: open claude.ai tabs reload by themselves.
 
 Three modes, from the toolbar icon:
 • Hebrew, automatically: claude.ai opens in Hebrew every time
@@ -116,6 +118,7 @@ Every screenshot is cropped to dialogs only, so it shows no chat titles, names o
 |------------|------|---------------|
 | `storage` | permissions | Saves the settings the user picks in the popup (Hebrew automatically / add to the language list only / off, the text direction fix on / off, and the name of the font for Hebrew letters), so the choices persist between visits. Nothing else is stored. |
 | `https://claude.ai/*` | content_scripts matches (host access) | The extension's only job is to make claude.ai readable in Hebrew. Its scripts run only on claude.ai: one adds Hebrew to the list of languages that the site loads at startup, selects it when the user asked for automatic Hebrew, and lets Claude's own language picker accept Hebrew (claude.ai's server cannot save Hebrew as the account language, so the extension answers that one save request inside the browser instead of sending it); another passes the user's chosen mode from the popup to the page; a third checks, inside the page, whether a displayed paragraph, list or table is mostly Hebrew and marks it right to left, because claude.ai shows Hebrew that opens with an English word left to right. It does not change, store or send any text, and the user can turn it off. A fourth shows Hebrew letters in the font the user picked. The scripts run on no other site. |
+| `https://claude.ai/*` | host_permissions | Used once, right after installation: the service worker finds the claude.ai tabs that are already open and reloads them, because Chrome does not run a new extension in existing tabs and they would stay in English. The same site as the content scripts, so it adds no install warning. It does not run on updates and reads nothing from the tabs. |
 
 **Remote code:** none. All code is in the package. No `eval`, no external scripts, no fonts or files from the web (the Heebo font is bundled).
 
@@ -172,8 +175,9 @@ Notes for the reviewer: to set text direction, the extension looks at the letter
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 1.2.0 | 2026-12-13 | New: a font for Hebrew letters (bundled Heebo or any installed font), picked in the popup and turned on in Claude's own appearance settings. Off by default. No new permissions; one bundled font file is now readable by claude.ai. | Ready to upload |
-| 1.1.0 | 2026-12-13 | New: text direction fix in conversations. Hebrew paragraphs, lists and tables that open with an English word are shown right to left, with a switch in the popup (on by default). New name, in Hebrew only: ממשק עברי לקלוד. No new permissions. | Ready to upload |
+| 1.3.0 | 2026-12-13 | Hebrew shows right after installation: claude.ai tabs that were already open reload once by themselves. Adds a service worker and `host_permissions` for claude.ai (the same site the content scripts already run on, so no new warning). Direction fix: a Hebrew list item full of module or file names (mod_aac, MP3) no longer counts as English, source chips ("github") no longer vote, and a list split evenly follows the heading above it, so such lists show right to left. | Ready to upload |
+| 1.2.0 | 2026-12-13 | New: a font for Hebrew letters (bundled Heebo or any installed font), picked in the popup and turned on in Claude's own appearance settings. Off by default. No new permissions; one bundled font file is now readable by claude.ai. | Published (live 2026-12-13) |
+| 1.1.0 | 2026-12-13 | New: text direction fix in conversations. Hebrew paragraphs, lists and tables that open with an English word are shown right to left, with a switch in the popup (on by default). New name, in Hebrew only: ממשק עברי לקלוד. No new permissions. | Published as part of 1.2.0 |
 | 1.0.1 | 2026-12-11 | Fix: picking עברית in Claude's language picker ("add to the language list only" mode) did nothing, because claude.ai's server refuses to save Hebrew to the account. The choice now works and survives reloads. | Published |
 | 1.0.0 | 2026-12-11 | First version: Hebrew in Claude's language picker, automatic Hebrew mode, "list only" and "off" modes, popup in Heebo. Minified store build (41 KB ZIP) from a GitHub Action. | Draft |
 

@@ -46,10 +46,15 @@
     return RTL_CHAR.test(m[0]) ? 'rtl' : 'ltr';
   }
 
-  /** Share of RTL letters among all RTL and Latin letters, 0..1. */
+  // A Latin token with a digit or an underscore (mod_bcg729, G.729A, MP3, node_modules) is
+  // a name, not a word of English prose: its letters would outvote a Hebrew sentence that
+  // only mentions it.
+  const CODE_WORD = /[\w.-]*[\d_][\w.-]*/g;
+
+  /** Share of RTL letters among all RTL and Latin letters, 0..1. Names do not vote. */
   function rtlShare(text) {
     const r = ((text || '').match(RTL_CHARS) || []).length;
-    const l = ((text || '').match(LATIN_CHARS) || []).length;
+    const l = ((text || '').replace(CODE_WORD, '').match(LATIN_CHARS) || []).length;
     return r + l ? r / (r + l) : 0;
   }
 
@@ -153,16 +158,26 @@
     return host && host !== document.documentElement && host !== document.body ? host : null;
   }
 
-  /** Text that counts for direction: no code, math or nested lists. */
+  /**
+   * Text that counts for direction: no code, math or nested lists, and no inline span with
+   * its own dir (the source chips, "github", are <span dir="auto">): the browser isolates
+   * those from the block's direction, so they must not vote either.
+   */
   function proseText(el) {
     let out = '';
     for (const n of el.childNodes) {
       if (n.nodeType === 3) out += n.nodeValue;
       else if (n.nodeType !== 1) continue;
       else if (n.tagName === 'BR') out += '\n';
-      else if (!n.matches('code,pre,ul,ol,.katex')) out += proseText(n);
+      else if (!n.matches('code,pre,ul,ol,.katex,span[dir]')) out += proseText(n);
     }
     return out;
+  }
+
+  /** The block right before (else after) a list reads RTL: the list belongs to it. */
+  function besideRtl(el) {
+    const near = el.previousElementSibling || el.nextElementSibling;
+    return !!near && getComputedStyle(near).direction === 'rtl';
   }
 
   function fixBlock(el) {
@@ -196,8 +211,9 @@
     const was = el.hasAttribute(MANAGED);
     const dirs = items.map((li) => textDir(proseText(li), was));
     let side = majorityDir(dirs);
-    // A tie keeps what we had, or follows the RTL list around this one.
-    if (!side && (was || el.parentElement.closest(`[${MANAGED}]`))) side = 'rtl';
+    // A tie keeps what we had, or follows the RTL list or the RTL heading / paragraph
+    // around this one.
+    if (!side && (was || el.parentElement.closest(`[${MANAGED}]`) || besideRtl(el))) side = 'rtl';
     const rtl = side === 'rtl' && dirs.includes('rtl');
     if (rtl) stamp(el);
     else unstamp(el);

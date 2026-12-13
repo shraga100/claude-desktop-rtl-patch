@@ -45,7 +45,8 @@ Claude קובע את הכיוון של כל פסקה, רשימה וטבלה לפ
 
 1. פתחו את `chrome://extensions` והפעילו **Developer mode**.
 2. לחצו **Load unpacked** ובחרו את התיקייה הזו.
-3. פתחו או רעננו את claude.ai.
+
+העברית פעילה מיד: claude.ai נפתח בעברית, ולשוניות claude.ai שכבר היו פתוחות נטענות מחדש פעם אחת, לבד (`src/background.js`). בעדכון גרסה הלשוניות לא נטענות מחדש.
 
 ## שלושה מצבים (בחלון התוסף)
 
@@ -70,7 +71,8 @@ Claude קובע את הכיוון של כל פסקה, רשימה וטבלה לפ
 ## מבנה הפרויקט
 
 ```
-manifest.json          MV3, הרשאה אחת: storage
+manifest.json          MV3, הרשאות: storage, וגישה ל-claude.ai בלבד
+src/background.js      מרענן לשוניות claude.ai פתוחות, פעם אחת, מיד אחרי ההתקנה
 src/main-world.js      רץ בעולם של הדף ב-document_start: עוטף fetch ו-XHR של ה-bootstrap
 src/bridge.js          מעביר את המצב מ-chrome.storage לדף (localStorage)
 src/rtl.js, rtl.css    תיקון כיוון לעברית שנפתחת באנגלית
@@ -131,7 +133,9 @@ git push origin v1.0.0
 
 **Limits.** The server rejects `he` as an account locale (`PUT /api/account_profile {"locale":"he"}` returns 400), and the picker only switches the UI after that save succeeds. So the extension answers that one request in the page: it reads the profile (GET) and hands it back with `locale: "he"`, never sending the change. The choice lives in the browser only and the account is never changed. Once Hebrew is picked in "list only" mode, an explicit account locale in the bootstrap is overridden too, as in "auto". A browser whose first language is Hebrew gets Hebrew automatically once it is unlocked. To go back to English, pick "Off" in the popup; the extension restores the previous `spa:locale`.
 
-**Privacy.** No data leaves the browser. The only permission is `storage` (for the settings); the content scripts run on `https://claude.ai/*` only. Nothing is collected, sent or shared.
+**On install.** Hebrew is on by default. Chrome does not run a new extension in tabs that are already open, so `src/background.js` reloads the open claude.ai tabs once, on first install only.
+
+**Privacy.** No data leaves the browser. The permissions are `storage` (for the settings) and access to `https://claude.ai/*`, the only site the extension runs on. Nothing is collected, sent or shared.
 
 **Develop.** Load unpacked from `chrome://extensions`. Run `npm test` (Node 20+). Store build: `npm ci && npm run build && npm run test:dist` gives a fully minified `dist/claude-hebrew-unlock-<version>.zip`; the GitHub Action builds the same ZIP on every push and attaches it to a Release for every `v*` tag.
 

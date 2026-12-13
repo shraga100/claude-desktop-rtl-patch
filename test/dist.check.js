@@ -22,6 +22,8 @@ process.env.CHU_RTL = path.join(OUT, 'src', 'rtl.js');
 require('./rtl.test.js');
 process.env.CHU_FONT = path.join(OUT, 'src', 'font.js');
 require('./font.test.js');
+process.env.CHU_BACKGROUND = path.join(OUT, 'src', 'background.js');
+require('./background.test.js');
 
 test('dist: the ZIP holds only runtime files, with forward-slash paths', () => {
   const entries = Object.keys(unzipSync(fs.readFileSync(ZIP)));

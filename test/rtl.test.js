@@ -48,6 +48,17 @@ test('textDir: English stays LTR, Hebrew-first stays RTL', () => {
   assert.equal(core.textDir(''), null);
 });
 
+test('textDir: names with digits or underscores do not outvote a Hebrew sentence', () => {
+  // A list item from a real answer: it opened in Latin, and its long module names held
+  // more letters than its Hebrew, so its list stayed LTR.
+  const item = 'mod_aac ו-mod_shine (הקלטת MP3): נמצאים ב-רשימת awesome-freeswitch של rts-cn.';
+  assert.equal(core.textDir(item), 'rtl');
+  assert.equal(core.textDir('mod_bcg729: קודק G.729A של Belledonne, bcg729 בקוד פתוח'), 'rtl');
+  assert.equal(core.rtlShare('mod_x11 python3 node_modules שלום'), 1);
+  // English prose that mentions a name is still English.
+  assert.equal(core.textDir('Install mod_vosk on FreeSWITCH 1.10 and restart the שירות'), 'ltr');
+});
+
 test('textDir: streamed text turns RTL once and does not swing back', () => {
   const full = 'Claude Desktop, Visual Studio Code, GitHub Actions, Docker וגם עוד הרבה מאוד ' +
     'כלים אחרים כמו TypeScript ו-Node.js שאנחנו משתמשים בהם כל יום.';
