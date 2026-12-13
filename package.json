@@ -5,7 +5,8 @@
   "license": "MIT",
   "private": true,
   "scripts": {
-    "test": "node --test",
-    "build": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/build-payload.ps1"
+    "test": "node --test test/*.test.js extension/test/*.test.js",
+    "build": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/build-payload.ps1",
+    "build:extension": "npm --prefix extension run build"
   }
 }

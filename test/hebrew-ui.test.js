@@ -11,7 +11,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'src', 'hebrew-ui.js'), 'utf8');
+const { inlineFile } = require('../tools/shared-inline.cjs');
+// With shared/hebrew-ui-core.js inlined, as tools/build-payload.ps1 does.
+const SRC = inlineFile(path.join(__dirname, '..', 'src', 'hebrew-ui.js'));
 const PLACEHOLDER = '__HEBREW_UI_MODE__';
 
 function extractFn() {
@@ -79,21 +81,21 @@ test('isBootstrapUrl matches only app_start on claude.ai', () => {
 });
 
 test('rewriteBootstrapText adds "he" to the released list', () => {
-    const r = api.rewriteBootstrapText(JSON.stringify(bootstrap()), { catalogs: CATALOGS });
+    const r = api.rewriteBootstrapText(JSON.stringify(bootstrap()), { catalogLocales: CATALOGS });
     assert.equal(r.changed, true);
     assert.deepEqual(releasedOf(JSON.parse(r.text)), [...BASE, 'he']);
 });
 
 test('rewriteBootstrapText is idempotent', () => {
-    const once = api.rewriteBootstrapText(JSON.stringify(bootstrap()), { catalogs: CATALOGS }).text;
-    const twice = api.rewriteBootstrapText(once, { catalogs: CATALOGS });
+    const once = api.rewriteBootstrapText(JSON.stringify(bootstrap()), { catalogLocales: CATALOGS }).text;
+    const twice = api.rewriteBootstrapText(once, { catalogLocales: CATALOGS });
     assert.equal(twice.changed, false);
     assert.equal(twice.reason, 'already');
 });
 
 test('no Hebrew catalog on the page: nothing changes', () => {
     const text = JSON.stringify(bootstrap());
-    const r = api.rewriteBootstrapText(text, { catalogs: ['de-DE', 'fr-FR'] });
+    const r = api.rewriteBootstrapText(text, { catalogLocales: ['de-DE', 'fr-FR'] });
     assert.equal(r.changed, false);
     assert.equal(r.reason, 'no-catalog');
     assert.equal(r.text, text);
@@ -117,9 +119,9 @@ test('rule force values and variations get "he" too', () => {
 
 test('account locale is reported as "he" only while the local choice is Hebrew', () => {
     const p = JSON.stringify(bootstrap({ locale: 'en-US' }));
-    assert.equal(JSON.parse(api.rewriteBootstrapText(p, { localChoice: 'he' }).text).locale, 'he');
-    assert.equal(JSON.parse(api.rewriteBootstrapText(p, { localChoice: 'en-US' }).text).locale, 'en-US');
-    assert.equal(JSON.parse(api.rewriteBootstrapText(JSON.stringify(bootstrap()), { localChoice: 'he' }).text).locale, null);
+    assert.equal(JSON.parse(api.rewriteBootstrapText(p, { forceAccountLocale: true }).text).locale, 'he');
+    assert.equal(JSON.parse(api.rewriteBootstrapText(p, { forceAccountLocale: false }).text).locale, 'en-US');
+    assert.equal(JSON.parse(api.rewriteBootstrapText(JSON.stringify(bootstrap()), { forceAccountLocale: true }).text).locale, null);
 });
 
 test('planLocaleStorage: auto switches to Hebrew once, then respects the user', () => {

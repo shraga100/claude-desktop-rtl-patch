@@ -2,10 +2,14 @@
 .SYNOPSIS
     Assembles the renderer RTL payload from src/ and injects it into patch.ps1.
 .DESCRIPTION
-    Single source of truth for the injected JS is src/rtl-core.js (pure, tested)
-    plus src/rtl-payload.js (DOM layer / IIFE). This script:
-      1. Reads src/rtl-core.js and strips its module.exports guard.
-      2. Inlines that core into src/rtl-payload.js at the /*__RTL_CORE__*/ marker.
+    The RTL fix is shared with the Chrome extension (extension/): shared/rtl-core.js
+    (pure, tested) plus shared/rtl-dom.js (DOM layer) are the single source of truth;
+    src/rtl-payload.js is only this product's wrapper (once-per-window guard, custom
+    font, the switches patch.ps1 splices in). This script:
+      1. Inlines the shared code into src/rtl-payload.js at its /*__RTL_SHARED__*/
+         and /*__FONT_SHARED__*/ markers, with tools/shared-inline.cjs (the same
+         code the extension's build and the unit tests use). It must be ASCII-only.
+      2. (Shared module.exports guards are cut off by shared-inline.cjs.)
       3. Validates the assembled blob with `node --check`.
       4. Replaces the region between the CLAUDE RTL PATCH START/END markers inside
          patch.ps1's $RTL_INJECTION_CODE here-string.
@@ -35,7 +39,7 @@
 $ErrorActionPreference = 'Stop'
 
 $repoRoot       = Split-Path -Parent $PSScriptRoot
-$corePath       = Join-Path $repoRoot 'src\rtl-core.js'
+$sharedDir      = Join-Path $repoRoot 'shared'
 $payPath        = Join-Path $repoRoot 'src\rtl-payload.js'
 $helperPath     = Join-Path $repoRoot 'src\asar-patch.cjs'
 $fpPreloadPath  = Join-Path $repoRoot 'src\browser-fp-preload.js'
@@ -47,7 +51,7 @@ $guiStringsPath = Join-Path $repoRoot 'src\patcher-gui-strings.json'
 $guiLogHePath   = Join-Path $repoRoot 'src\patcher-gui-log-he.json'
 $patchPath      = Join-Path $repoRoot 'patch.ps1'
 
-foreach ($p in @($corePath, $payPath, $helperPath, $fpPreloadPath, $fpMainPath, $hebrewUiPath, $ccHelperPath, $ccResDir, $guiStringsPath, $guiLogHePath, $patchPath)) {
+foreach ($p in @($sharedDir, $payPath, $helperPath, $fpPreloadPath, $fpMainPath, $hebrewUiPath, $ccHelperPath, $ccResDir, $guiStringsPath, $guiLogHePath, $patchPath)) {
     if (-not (Test-Path $p)) { Write-Host "Missing: $p" -ForegroundColor Red; exit 1 }
 }
 
@@ -56,19 +60,32 @@ function Read-Lf([string]$path) {
     return ([IO.File]::ReadAllText($path)) -replace "`r`n", "`n"
 }
 
-$core = Read-Lf $corePath
-$pay  = Read-Lf $payPath
+$inlinePath = Join-Path $PSScriptRoot 'shared-inline.cjs'
 
-# Strip the CommonJS export guard from the core (kept only for unit tests).
-$guardIdx = $core.IndexOf("if (typeof module !==")
-if ($guardIdx -ge 0) { $core = $core.Substring(0, $guardIdx).TrimEnd() + "`n" }
-
-# Inline the core into the payload's placeholder.
-$marker = '/*__RTL_CORE__*/'
-if ($pay.IndexOf($marker) -lt 0) {
-    Write-Host "Placeholder $marker not found in rtl-payload.js" -ForegroundColor Red; exit 1
+# A source file with the shared code (shared/) inlined at its markers, by the same
+# tools/shared-inline.cjs the extension's build and the unit tests use. $null on failure.
+# Shared code is embedded in here-strings that PowerShell 5.1 reads in the ANSI code
+# page, so the result must be ASCII-only (the extension's copy has no such limit).
+function Get-Inlined([string]$path, [string]$label) {
+    $out = Join-Path $repoRoot '.inlined.tmp.js'
+    & node $inlinePath $path $out
+    $ok = $?
+    $text = if ($ok -and (Test-Path $out)) { Read-Lf $out } else { $null }
+    Remove-Item $out -Force -ErrorAction SilentlyContinue
+    if ($null -eq $text) { Write-Host "Inlining shared/ into $label failed - aborting, patch.ps1 untouched." -ForegroundColor Red; exit 1 }
+    if ($text -match '[^\x00-\x7F]') {
+        Write-Host "$label (with shared/ inlined) contains non-ASCII characters - aborting, patch.ps1 untouched." -ForegroundColor Red; exit 1
+    }
+    if ($text -match "(?m)^'@") {
+        Write-Host "$label (with shared/ inlined) has a line starting with '@ (here-string terminator) - aborting." -ForegroundColor Red; exit 1
+    }
+    return $text
 }
-$payInlined = $pay.Replace($marker, $core.TrimEnd("`n"))
+
+if ((Read-Lf $payPath).IndexOf('/*__RTL_SHARED__*/') -lt 0) {
+    Write-Host "Placeholder /*__RTL_SHARED__*/ not found in rtl-payload.js" -ForegroundColor Red; exit 1
+}
+$payInlined = Get-Inlined $payPath 'src/rtl-payload.js'
 
 # Wrap with the section markers expected inside patch.ps1.
 $block = "// --- CLAUDE RTL PATCH START ---`n" + $payInlined.TrimEnd("`n") + "`n// --- CLAUDE RTL PATCH END ---"
@@ -149,15 +166,14 @@ $fpMainEvaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) $
 $updated = [regex]::Replace($updated, $fpMainPattern, $fpMainEvaluator, [System.Text.RegularExpressions.RegexOptions]::Singleline)
 
 # Hebrew interface renderer snippet (appended to the renderer payload at patch time).
-$hebrewUi = (Read-Lf $hebrewUiPath).TrimEnd("`n")
-if ($hebrewUi -match '[^\x00-\x7F]') {
-    Write-Host "src/hebrew-ui.js contains non-ASCII characters - aborting." -ForegroundColor Red; exit 1
-}
-if ($hebrewUi -match "(?m)^'@") {
-    Write-Host "src/hebrew-ui.js has a line starting with '@ - aborting." -ForegroundColor Red; exit 1
-}
-& node --check $hebrewUiPath
-if (-not $?) { Write-Host "node --check failed on src/hebrew-ui.js - aborting." -ForegroundColor Red; exit 1 }
+# Its pure helpers come from shared/hebrew-ui-core.js (/*__HEBREW_UI_SHARED__*/).
+$hebrewUi = (Get-Inlined $hebrewUiPath 'src/hebrew-ui.js').TrimEnd("`n")
+$tmp = Join-Path $repoRoot '.hebrew-ui-check.tmp.js'
+[IO.File]::WriteAllText($tmp, $hebrewUi, (New-Object System.Text.UTF8Encoding $false))
+& node --check $tmp
+$ok = $?
+Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+if (-not $ok) { Write-Host "node --check failed on src/hebrew-ui.js (with shared/ inlined) - aborting." -ForegroundColor Red; exit 1 }
 $hebrewUiBlock = "// --- CLAUDE HEBREW UI START ---`n" + $hebrewUi + "`n// --- CLAUDE HEBREW UI END ---"
 $hebrewUiPattern = '(?s)// --- CLAUDE HEBREW UI START ---.*?// --- CLAUDE HEBREW UI END ---'
 if (-not [regex]::IsMatch($updated, $hebrewUiPattern)) {

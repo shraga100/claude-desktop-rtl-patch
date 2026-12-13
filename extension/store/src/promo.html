@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>Store graphics</title>
+<!--
+  Source for the Chrome Web Store graphics. Open with a hash to pick the layout,
+  render at exactly that viewport, and take a screenshot:
+    promo.html#shot1   1280x800   before / after: the whole UI in Hebrew
+    promo.html#shot2   1280x800   Hebrew in Claude's own language picker
+    promo.html#shot3   1280x800   Hebrew settings + the extension popup
+    promo.html#tile    440x280    small promo tile
+    promo.html#marquee 1400x560   marquee promo tile (render in two 700px halves)
+  The images in ../raw are cropped screenshots of claude.ai with no personal data.
+-->
+<style>
+  @font-face {
+    font-family: "Heebo";
+    font-weight: 100 900;
+    src: url("../../popup/fonts/heebo-hebrew-wght-normal.woff2") format("woff2");
+    unicode-range: U+0590-05FF, U+200C-2010, U+20AA, U+25CC, U+FB1D-FB4F;
+  }
+  @font-face {
+    font-family: "Heebo";
+    font-weight: 100 900;
+    src: url("../../popup/fonts/heebo-latin-wght-normal.woff2") format("woff2");
+    unicode-range: U+0000-00FF, U+2000-206F, U+2190-2193;
+  }
+  :root {
+    --bg: #f4efe6;
+    --bg2: #ebe3d5;
+    --ink: #1f1e1d;
+    --muted: #5f5b53;
+    --accent: #c96442;
+    --wash: radial-gradient(circle at 12% 88%, rgba(201,100,66,.16), transparent 42%),
+            radial-gradient(circle at 92% 8%, rgba(201,100,66,.10), transparent 38%),
+            linear-gradient(160deg, var(--bg), var(--bg2));
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; }
+  body { font-family: "Heebo", sans-serif; color: var(--ink); }
+  .layout { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: var(--wash); }
+  .shot { border-radius: 16px; box-shadow: 0 24px 60px rgba(60,40,20,.22), 0 2px 8px rgba(60,40,20,.12); display: block; width: 100%; }
+  .badge {
+    justify-self: start; width: max-content;
+    display: inline-flex; align-items: center; gap: 10px;
+    font-weight: 600; font-size: 18px; color: var(--accent);
+    background: rgba(201,100,66,.10); border: 1px solid rgba(201,100,66,.25);
+    padding: 6px 14px; border-radius: 999px;
+  }
+  .badge img { width: 22px; height: 22px; border-radius: 6px; }
+  h1 { font-weight: 800; letter-spacing: -.5px; line-height: 1.08; }
+  h1 em { font-style: normal; color: var(--accent); }
+  .lead { color: var(--muted); line-height: 1.5; }
+  .not-rtl {
+    justify-self: start; width: max-content;
+    font-weight: 700; color: #fff; background: var(--accent);
+    padding: 6px 16px; border-radius: 10px;
+  }
+  ul.points { list-style: none; padding: 0; display: grid; gap: 12px; }
+  ul.points li { display: flex; gap: 12px; align-items: baseline; font-size: 21px; font-weight: 500; }
+  ul.points li::before {
+    content: ""; flex: none; width: 10px; height: 10px; border-radius: 50%;
+    background: var(--accent); transform: translateY(-2px);
+  }
+  .disclaimer { position: absolute; bottom: 16px; right: 56px; font-size: 14px; color: #8b867c; }
+
+  /* before / after cards */
+  .ba { position: absolute; display: grid; gap: 10px; }
+  .ba .label { font-weight: 700; font-size: 22px; display: flex; align-items: center; gap: 10px; }
+  .ba .label span { font-weight: 500; font-size: 17px; color: var(--muted); }
+  .ba.after .label { color: var(--accent); }
+  .ba.before .shot { filter: saturate(.85); opacity: .92; }
+  .arrow {
+    position: absolute; width: 56px; height: 56px; border-radius: 50%;
+    background: var(--accent); color: #fff; display: grid; place-items: center;
+    font-size: 30px; font-weight: 700; box-shadow: 0 8px 24px rgba(201,100,66,.35);
+  }
+
+  /* shot1: before / after */
+  #shot1 .text { position: absolute; top: 48px; right: 64px; left: 64px; display: grid; gap: 14px; }
+  #shot1 h1 { font-size: 54px; }
+  #shot1 .lead { font-size: 22px; }
+  #shot1 .not-rtl { font-size: 19px; }
+  #shot1 .ba { top: 330px; width: 560px; }
+  #shot1 .ba.after { right: 56px; }
+  #shot1 .ba.before { left: 56px; }
+  #shot1 .arrow { top: 505px; left: 612px; }
+
+  /* shot2: language picker */
+  #shot2 .text { position: absolute; top: 150px; right: 64px; width: 470px; display: grid; gap: 24px; }
+  #shot2 h1 { font-size: 54px; }
+  #shot2 .lead { font-size: 22px; }
+  #shot2 .shot { position: absolute; left: 56px; top: 166px; width: 640px; }
+
+  /* shot3: settings + popup */
+  #shot3 .text { position: absolute; top: 52px; right: 64px; left: 64px; display: grid; gap: 10px; }
+  #shot3 h1 { font-size: 46px; }
+  #shot3 .lead { font-size: 21px; }
+  #shot3 .settings { position: absolute; left: 56px; top: 206px; width: 760px; }
+  #shot3 .popup { position: absolute; right: 70px; top: 178px; width: 340px; border-radius: 14px; }
+
+  /* tile */
+  #tile .wrap { padding: 46px 34px 0; display: grid; gap: 16px; }
+  #tile .row { display: flex; align-items: center; gap: 16px; }
+  #tile .row img { width: 64px; height: 64px; border-radius: 16px; }
+  #tile h1 { font-size: 40px; }
+  #tile .lead { font-size: 19px; color: var(--ink); font-weight: 500; }
+  #tile .not-rtl { font-size: 16px; }
+
+  /* marquee */
+  #marquee .text { position: absolute; top: 112px; right: 80px; width: 540px; display: grid; gap: 20px; }
+  #marquee h1 { font-size: 60px; }
+  #marquee .lead { font-size: 22px; }
+  #marquee .not-rtl { font-size: 19px; }
+  #marquee .ba { top: 150px; width: 330px; }
+  #marquee .ba.after { left: 450px; }
+  #marquee .ba.before { left: 56px; }
+  #marquee .arrow { top: 255px; left: 396px; width: 48px; height: 48px; font-size: 26px; }
+</style>
+</head>
+<body>
+
+<section class="layout" id="shot1">
+  <div class="text">
+    <span class="badge"><img src="../../icons/icon-48.png" alt="">תוסף ל-Chrome</span>
+    <h1>כל הממשק של Claude <em>בעברית</em></h1>
+    <p class="lead">תפריטים, כפתורים, הגדרות והודעות, בתרגום הרשמי של Anthropic.</p>
+    <span class="not-rtl">לא עוד תוסף RTL: הממשק עצמו מדבר עברית</span>
+  </div>
+  <div class="ba after">
+    <div class="label">אחרי <span>עם התוסף</span></div>
+    <img class="shot" src="../raw/settings-he-top.png" alt="">
+  </div>
+  <div class="arrow">&#x2192;</div>
+  <div class="ba before">
+    <div class="label">לפני <span>האתר הרגיל</span></div>
+    <img class="shot" src="../raw/settings-en-top.png" alt="">
+  </div>
+  <p class="disclaimer">תוסף לא רשמי. אינו קשור ל-Anthropic.</p>
+</section>
+
+<section class="layout" id="shot2">
+  <div class="text">
+    <h1>עברית בבורר השפות <em>של Claude</em></h1>
+    <p class="lead">Anthropic כבר תרגמה את כל הממשק לעברית, אבל הסתירה את השפה. התוסף מוסיף אותה לרשימה, ליד גרמנית, יפנית ועוד 33 שפות.</p>
+    <ul class="points">
+      <li>תרגום רשמי, לא תרגום מכונה</li>
+      <li>מימין לשמאל, כמו שצריך</li>
+      <li>בלי שרתים חיצוניים ובלי איסוף מידע</li>
+    </ul>
+  </div>
+  <img class="shot" src="../raw/picker.png" alt="">
+  <p class="disclaimer">תוסף לא רשמי. אינו קשור ל-Anthropic.</p>
+</section>
+
+<section class="layout" id="shot3">
+  <div class="text">
+    <h1>אתם בוחרים: <em>עברית</em> אוטומטית, או רק ברשימה</h1>
+    <p class="lead">ובלחיצה אחת חזרה לאנגלית. ההגדרות בחשבון שלכם לא משתנות.</p>
+  </div>
+  <img class="shot settings" src="../raw/settings.png" alt="">
+  <img class="shot popup" src="../raw/popup.png" alt="">
+  <p class="disclaimer">תוסף לא רשמי. אינו קשור ל-Anthropic.</p>
+</section>
+
+<section class="layout" id="tile">
+  <div class="wrap">
+    <div class="row">
+      <img src="../../icons/icon-128.png" alt="">
+      <h1>Claude <em>בעברית</em></h1>
+    </div>
+    <p class="lead">כל התפריטים וההגדרות בעברית</p>
+    <span class="not-rtl">לא רק RTL: ממשק מתורגם</span>
+  </div>
+</section>
+
+<section class="layout" id="marquee">
+  <div class="text">
+    <span class="badge"><img src="../../icons/icon-48.png" alt="">תוסף ל-Chrome</span>
+    <h1>Claude <em>בעברית</em></h1>
+    <p class="lead">התרגום הרשמי של Anthropic לכל התפריטים, הכפתורים וההגדרות.</p>
+    <span class="not-rtl">לא רק RTL: הממשק עצמו בעברית</span>
+  </div>
+  <div class="ba after">
+    <div class="label">אחרי</div>
+    <img class="shot" src="../raw/settings-he-top.png" alt="">
+  </div>
+  <div class="arrow">&#x2192;</div>
+  <div class="ba before">
+    <div class="label">לפני</div>
+    <img class="shot" src="../raw/settings-en-top.png" alt="">
+  </div>
+</section>
+
+<script src="promo.js"></script>
+</body>
+</html>
