@@ -48,7 +48,9 @@ function isReleasedList(v) {
 }
 
 // Adds the locale to every "released" list of the GrowthBook features: defaultValue,
-// rule force values and rule variations, so a targeting rule cannot hide it again.
+// rule force values and rule variations, so a targeting rule cannot hide it again, and
+// `value`: since 2026-12 the bootstrap may carry features already evaluated, as
+// { value, on, off, source, ruleId }, with no defaultValue or rules at all.
 // Returns { found, changed }: how many lists there were, and how many it changed.
 function addLocaleToFeatures(features, locale) {
     var res = { found: 0, changed: 0 };
@@ -64,6 +66,7 @@ function addLocaleToFeatures(features, locale) {
         var f = features[keys[i]];
         if (!f || typeof f !== 'object') continue;
         visit(f.defaultValue);
+        visit(f.value);
         if (Array.isArray(f.rules)) {
             for (var j = 0; j < f.rules.length; j++) {
                 var r = f.rules[j];
