@@ -469,8 +469,10 @@ foreach ($n in 'Expand-GuiFont', 'Get-GuiStrings', 'Get-GuiLogHebrew', 'Set-GuiS
 $strings = Get-GuiStrings
 $enKeys = @($strings.en.PSObject.Properties.Name | Sort-Object)
 $heKeys = @($strings.he.PSObject.Properties.Name | Sort-Object)
-Assert ($enKeys.Count -gt 40 -and (($enKeys -join ',') -eq ($heKeys -join ','))) "strings: English and Hebrew have the same $($enKeys.Count) keys"
+$arKeys = @($strings.ar.PSObject.Properties.Name | Sort-Object)
+Assert ($enKeys.Count -gt 40 -and (($enKeys -join ',') -eq ($heKeys -join ',')) -and (($enKeys -join ',') -eq ($arKeys -join ','))) "strings: English, Hebrew and Arabic have the same $($enKeys.Count) keys"
 Assert ($strings.he.apply -match '[\u0590-\u05FF]') 'strings: the Hebrew text is decoded from its \u escapes'
+Assert ($strings.ar.apply -match '[\u0600-\u06FF]') 'strings: the Arabic text is decoded from its \u escapes'
 $guiCode = $PatcherGuiScript.ToString()
 $used = @([regex]::Matches($guiCode, "\bT '([A-Za-z]+)'") | ForEach-Object { $_.Groups[1].Value }) +
         @([regex]::Matches($guiCode, "= '([a-z][A-Za-z]+)'") | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -cmatch '[A-Z]' }) +

@@ -218,12 +218,12 @@ if (-not [regex]::IsMatch($updated, $ccFilesPattern)) {
 $ccFilesEvaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($m) $ccFilesBlock }
 $updated = [regex]::Replace($updated, $ccFilesPattern, $ccFilesEvaluator, [System.Text.RegularExpressions.RegexOptions]::Singleline)
 
-# The patcher window's English/Hebrew strings: the readable UTF-8 source is
+# The patcher window's English/Arabic/Hebrew strings: the readable UTF-8 source is
 # src/patcher-gui-strings.json; patch.ps1 gets it as JSON with every non-ASCII
-# char escaped (\uXXXX). Both languages must have the same keys.
+# char escaped (\uXXXX). All languages must have the same keys.
 $guiStringsJs = "const fs=require('fs');const o=JSON.parse(fs.readFileSync(process.argv[1],'utf8').replace(/^\uFEFF/,''));" +
     "const k=l=>Object.keys(o[l]||{}).sort().join(',');" +
-    "if(!o.en||!o.he||k('en')!==k('he')){process.stderr.write('en/he keys differ\n');process.exit(1)}" +
+    "if(!o.en||!o.he||!o.ar||k('en')!==k('he')||k('en')!==k('ar')){process.stderr.write('en/he/ar keys differ\n');process.exit(1)}" +
     "process.stdout.write(JSON.stringify(o,null,1).replace(/[\u007f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')))"
 $guiStrings = (@(& node -e $guiStringsJs $guiStringsPath) -join "`n").TrimEnd("`n")
 if (-not $? -or -not $guiStrings.StartsWith('{')) { Write-Host "Packing src/patcher-gui-strings.json failed - aborting." -ForegroundColor Red; exit 1 }
