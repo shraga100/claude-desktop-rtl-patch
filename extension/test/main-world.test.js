@@ -209,3 +209,14 @@ test('shouldForceAccountLocale: auto always, menu only after picking Hebrew, off
   assert.equal(core.shouldForceAccountLocale('menu', 'en-US', 'user_choice', 'he'), false);
   assert.equal(core.shouldForceAccountLocale('off', 'he', 'user_choice', 'he'), false);
 });
+
+test('locale: Hebrew by default, Arabic when chosen, and the core unlocks either', () => {
+  assert.equal(core.normalizeLocale(undefined), 'he');
+  assert.equal(core.normalizeLocale('ar'), 'ar');
+  assert.equal(core.normalizeLocale('fr'), 'he');
+  assert.deepEqual(core.LOCALES, ['he', 'ar']);
+  const ar = core.rewriteBootstrapText(JSON.stringify(bootstrap()), { locale: 'ar' });
+  assert.deepEqual(released(JSON.parse(ar.text)), [...BASE, 'ar']);
+  const plan = core.planLocaleStorage('auto', { 'spa:locale': 'en-US' }, 'ar');
+  assert.equal(plan.set['spa:locale'], 'ar');
+});

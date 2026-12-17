@@ -484,7 +484,9 @@ try {
     $script:CustomFontStageKey = 'HKCU:\Software\ClaudeRtlPatch-test-does-not-exist'
     $script:HebrewUiFile = Join-Path $menuRoot 'hebrew-ui.txt'
     $script:ClaudeCodeHebrewFile = Join-Path $menuRoot 'claude-code-hebrew.txt'
-    foreach ($n in 'ConvertTo-OnOff', 'Get-RtlConfig', 'Save-RtlConfig', 'Resolve-Rtl',
+    $script:AssistLanguageFile = Join-Path $menuRoot 'assist-language.txt'
+    foreach ($n in 'ConvertTo-AssistLanguage', 'Get-AssistLanguageConfig', 'Save-AssistLanguageConfig', 'Get-AssistLanguage', 'Resolve-AssistLanguage',
+                   'ConvertTo-OnOff', 'Get-RtlConfig', 'Save-RtlConfig', 'Resolve-Rtl',
                    'ConvertTo-HebrewUiState', 'Get-HebrewUiConfig', 'Get-HebrewUiApplyId', 'Save-HebrewUiConfig', 'Resolve-HebrewUi', 'Set-HebrewUiMenu',
                    'Get-ClaudeCodeHebrewConfig', 'Save-ClaudeCodeHebrewConfig', 'Resolve-ClaudeCodeHebrew',
                    'Get-MenuSettingsKey', 'Write-MenuSetting', 'Wait-MenuEnter', 'Show-Menu') { Import-PatchFunction $n }
@@ -506,6 +508,31 @@ try {
     $script:HebrewUi = 'maybe'
     Assert ((Resolve-HebrewUi) -eq 'auto') 'an unknown -HebrewUi value keeps the saved choice'
     $script:HebrewUi = $null
+
+    # Language of E and F: auto follows the window (Get-BannerLanguage), or a choice.
+    $script:Banner = 'he'
+    function Get-BannerLanguage { $script:Banner }
+    Assert ((Get-AssistLanguageConfig) -eq 'auto' -and (Get-AssistLanguage) -eq 'he') 'language of E/F: auto, Hebrew by default'
+    $script:Banner = 'en'
+    Assert ((Get-AssistLanguage) -eq 'he') 'language of E/F: an English window still means Hebrew'
+    $script:Banner = 'ar'
+    Assert ((Get-AssistLanguage) -eq 'ar') 'language of E/F: an Arabic window means Arabic'
+    $idBefore = Get-HebrewUiApplyId
+    Start-Sleep -Milliseconds 30
+    Assert ((Resolve-AssistLanguage -Apply) -eq 'ar') 'language of E/F: applied as Arabic'
+    Assert ((Get-HebrewUiApplyId) -ne $idBefore) 'language of E/F: a new language switches the auto interface once more'
+    $idAr = Get-HebrewUiApplyId
+    $null = Resolve-AssistLanguage -Apply
+    Assert ((Get-HebrewUiApplyId) -eq $idAr) 'language of E/F: the same language again keeps the activation ID'
+    $script:AssistLanguage = 'HE'
+    Assert ((Resolve-AssistLanguage) -eq 'he' -and (Get-AssistLanguageConfig) -eq 'he') '-AssistLanguage he wins over an Arabic window and is persisted'
+    $script:AssistLanguage = 'klingon'
+    Assert ((Resolve-AssistLanguage) -eq 'he') 'an unknown -AssistLanguage value keeps the saved choice'
+    $script:AssistLanguage = 'auto'
+    Assert ((Resolve-AssistLanguage) -eq 'ar') '-AssistLanguage auto follows the window again'
+    $script:AssistLanguage = $null
+    $script:Banner = 'he'
+    Remove-Item function:Get-BannerLanguage
     Save-HebrewUiConfig 'off'
 
     Assert ((Get-RtlConfig) -eq 'on') 'RTL text fix is on by default'
@@ -528,6 +555,7 @@ try {
     function Get-MenuPatchStatus { @{ Text = 'Claude 1.0 -- not patched.'; Color = 'Yellow' } }
     function Get-CustomFontConfig { @{ Name = ''; Scope = '' } }
     function Get-ForceEnLocaleConfig { 'off' }
+    function Get-AssistLanguage { 'he' }
     function Get-BrowserFpConfig { $script:Fp }
     function Save-BrowserFpConfig($s) { $script:Fp = $s }
     function Get-ScheduledTask { [CmdletBinding()] param($TaskName) }

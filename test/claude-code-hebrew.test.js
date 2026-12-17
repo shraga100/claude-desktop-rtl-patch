@@ -12,11 +12,14 @@ const { spawnSync } = require('node:child_process');
 const NODE = process.execPath;
 
 const RES = path.join(__dirname, '..', 'src', 'claude-code-hebrew');
-const strip = (s) => s.replace(/^\uFEFF/, '');
+// As tools/build-payload.ps1 packs them: no BOM, LF line ends.
+const strip = (s) => s.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 const FILES = {
     hook: strip(fs.readFileSync(path.join(RES, 'hook.cjs'), 'utf8')),
     outputStyle: strip(fs.readFileSync(path.join(RES, 'output-style.md'), 'utf8')),
-    claudeMd: strip(fs.readFileSync(path.join(RES, 'claude-md.md'), 'utf8'))
+    claudeMd: strip(fs.readFileSync(path.join(RES, 'claude-md.md'), 'utf8')),
+    outputStyleAr: strip(fs.readFileSync(path.join(RES, 'output-style-ar.md'), 'utf8')),
+    claudeMdAr: strip(fs.readFileSync(path.join(RES, 'claude-md-ar.md'), 'utf8'))
 };
 
 function setup(t) {
@@ -179,6 +182,71 @@ test('resources: ASCII-safe helper, BOM-free sources for embedding', () => {
     assert.match(FILES.outputStyle, /^---\r?\nname: hebrew\r?\n/);
     assert.match(FILES.outputStyle, /keep-coding-instructions: true/);
     assert.match(FILES.claudeMd, /^# \u05e9\u05e4\u05d4/);
+});
+
+// --- Arabic -------------------------------------------------------------------------
+test('arabic: installs the Arabic style, rules and hook argument', t => {
+    const { dir, manifest } = setup(t);
+    const r = cc.install(dir, FILES, manifest, NODE, 'ar');
+    assert.equal(r.outputStyle, 'installed');
+    const s = json(path.join(dir, 'settings.json'));
+    assert.equal(s.language, 'arabic');
+    assert.equal(s.outputStyle, 'arabic');
+    assert.ok(ourCommands(s).every(c => / ar$/.test(c)), 'every hook runs with "ar"');
+    assert.ok(fs.existsSync(path.join(dir, 'output-styles', cc.LANGS.ar.styleFile)));
+    assert.ok(!fs.existsSync(path.join(dir, 'output-styles', cc.STYLE_FILE)));
+    assert.ok(read(path.join(dir, 'CLAUDE.md')).includes('\u0627\u0644\u0644\u063a\u0629'), 'the Arabic rules');
+    cc.remove(dir, manifest);
+    assert.ok(!fs.existsSync(path.join(dir, 'settings.json')));
+    assert.ok(!fs.existsSync(path.join(dir, 'output-styles', cc.LANGS.ar.styleFile)));
+});
+
+test('arabic: switching between Hebrew and Arabic replaces what the patch set, keeps the user\'s values', t => {
+    const { dir, manifest } = setup(t);
+    cc.install(dir, FILES, manifest, NODE, 'he');
+    cc.install(dir, FILES, manifest, NODE, 'ar');
+    let s = json(path.join(dir, 'settings.json'));
+    assert.equal(s.language, 'arabic');
+    assert.equal(s.outputStyle, 'arabic');
+    assert.equal(ourCommands(s).length, 4, 'one set of hooks');
+    assert.ok(!fs.existsSync(path.join(dir, 'output-styles', cc.STYLE_FILE)), 'the Hebrew style is gone');
+    const md = read(path.join(dir, 'CLAUDE.md'));
+    assert.equal(md.split(cc.MD_START).length, 2, 'one section');
+    assert.ok(!md.includes('\u05e9\u05e4\u05d4'), 'no Hebrew rules left');
+    cc.install(dir, FILES, manifest, NODE, 'he');
+    s = json(path.join(dir, 'settings.json'));
+    assert.equal(s.language, 'hebrew');
+    assert.ok(ourCommands(s).every(c => / post$| prompt$| session$| stop$/.test(c)));
+
+    // A language the user chose stays.
+    s.language = 'french';
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(s));
+    cc.install(dir, FILES, manifest, NODE, 'ar');
+    assert.equal(json(path.join(dir, 'settings.json')).language, 'french');
+});
+
+test('arabic: a user CLAUDE.md with an Arabic language heading is left alone', t => {
+    const { dir, manifest } = setup(t);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '# \u0627\u0644\u0644\u063a\u0629\n\nmine\n');
+    assert.equal(cc.install(dir, FILES, manifest, NODE, 'ar').claudeMd, 'skipped');
+});
+
+test('hook: Arabic text is not English, and the Arabic texts come with "ar"', () => {
+    const AR = '\u0627\u0646\u062a\u0647\u064a\u062a \u0645\u0646 \u0641\u062d\u0635 \u0627\u0644\u0645\u0644\u0641 config.json \u0648\u0634\u063a\u0651\u0644\u062a \u0627\u0644\u0627\u062e\u062a\u0628\u0627\u0631\u0627\u062a \u0648\u0643\u0644 \u0634\u064a\u0621 \u064a\u0639\u0645\u0644 the build works fine.';
+    assert.equal(hook.isEnglish(AR), false);
+    assert.equal(hook.respond('stop', { last_assistant_message: AR }, 'ar'), null);
+    const block = hook.respond('stop', { last_assistant_message: EN }, 'ar');
+    assert.equal(block.decision, 'block');
+    assert.match(block.reason, /[\u0600-\u06ff]/, 'asks in Arabic');
+    assert.doesNotMatch(block.reason, /[\u0590-\u05ff]/);
+    const he = hook.respond('session', { source: 'startup' }).hookSpecificOutput.additionalContext;
+    assert.match(he, /[\u0590-\u05ff]/, 'Hebrew by default');
+    const ar = hook.respond('session', { source: 'startup' }, 'ar').hookSpecificOutput.additionalContext;
+    assert.match(ar, /[\u0600-\u06ff]/);
+    const r = spawnSync(NODE, [path.join(RES, 'hook.cjs'), 'prompt', 'ar'], { input: JSON.stringify({ prompt: EN }) });
+    const out = JSON.parse(r.stdout.toString('latin1')).hookSpecificOutput.additionalContext;
+    assert.match(out, /[\u0600-\u06ff]/);
 });
 
 // --- the hook itself --------------------------------------------------------------

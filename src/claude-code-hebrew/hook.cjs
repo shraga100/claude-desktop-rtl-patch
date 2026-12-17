@@ -1,10 +1,11 @@
 'use strict';
 // claude-rtl-hebrew.cjs -- Claude Code hook that keeps the text Claude shows the
-// user in Hebrew (installed by the Claude RTL patch, option F / -ClaudeCodeHebrew).
+// user in Hebrew or Arabic (installed by the Claude RTL patch, option F / -ClaudeCodeHebrew).
 // Runs on the node.exe the patch itself uses; starts in a few hundredths of a
 // second, so it can run after every tool call.
 //
-// One script for four hook events; the first argument says which:
+// One script for four hook events; the first argument says which, the second
+// the language ('he', the default, or 'ar'):
 //   session  SessionStart      the Hebrew reminder (after a compaction, also a note
 //                              that the summary being English changes nothing)
 //   prompt   UserPromptSubmit  the reminder (plus a note when the message itself is
@@ -26,16 +27,47 @@ const MAX_LATIN_SHARE = 0.5;   // Latin share of all letters above which the tex
 const REMIND_EVERY = 4;        // post: the routine reminder goes out on every Nth tool call
 const TAIL_BYTES = 400000;
 
-const REMINDER = 'חובה לכתוב בעברית את כל הטקסט שהמשתמש רואה: התשובות, שורות ההתקדמות הקצרות בין הכלים, ' +
-    'תיאורי הפקודות, שמות שלבי המשימה, תיבת הסיכום והתשובה הסופית — מהשורה הראשונה ועד האחרונה, ' +
-    'גם כשהפלט של הכלים באנגלית. קוד, פקודות, הודעות commit, שמות קבצים ומזהים נשארים בשפת המקור.';
-// A conversation that opens in English tends to stay English, reminders or not.
-const ENGLISH_PROMPT_NOTE = 'שים לב: ההודעה הזו כתובה ברובה באנגלית, כנראה הנחיה שכתב סשן אחר או טקסט מודבק. ' +
-    'זו לא סיבה לענות באנגלית: כבר השורה הראשונה שתכתוב, וכל שורה אחריה, בעברית.';
-// The summary a compaction writes is English.
-const COMPACT_NOTE = 'הסיכום של השיחה עד כה כתוב באנגלית, כי כך נוצר בדחיסה. הוא לא משנה את שפת התשובות: ' +
-    'המשך לכתוב למשתמש בעברית.';
-const POST_REMINDER = 'תזכורת: כל טקסט שהמשתמש רואה (שורות התקדמות, תיאורי פקודות, תשובה סופית) — בעברית.';
+// The texts per language; the second argument picks one ('he' when missing).
+const TEXTS = {
+    he: {
+        reminder: 'חובה לכתוב בעברית את כל הטקסט שהמשתמש רואה: התשובות, שורות ההתקדמות הקצרות בין הכלים, ' +
+            'תיאורי הפקודות, שמות שלבי המשימה, תיבת הסיכום והתשובה הסופית — מהשורה הראשונה ועד האחרונה, ' +
+            'גם כשהפלט של הכלים באנגלית. קוד, פקודות, הודעות commit, שמות קבצים ומזהים נשארים בשפת המקור.',
+        // A conversation that opens in English tends to stay English, reminders or not.
+        englishPrompt: 'שים לב: ההודעה הזו כתובה ברובה באנגלית, כנראה הנחיה שכתב סשן אחר או טקסט מודבק. ' +
+            'זו לא סיבה לענות באנגלית: כבר השורה הראשונה שתכתוב, וכל שורה אחריה, בעברית.',
+        // The summary a compaction writes is English.
+        compact: 'הסיכום של השיחה עד כה כתוב באנגלית, כי כך נוצר בדחיסה. הוא לא משנה את שפת התשובות: ' +
+            'המשך לכתוב למשתמש בעברית.',
+        post: 'תזכורת: כל טקסט שהמשתמש רואה (שורות התקדמות, תיאורי פקודות, תשובה סופית) — בעברית.',
+        postWarn: (line) => 'אזהרה: השורה האחרונה שכתבת למשתמש יצאה באנגלית ("' + line +
+            '"). מעכשיו כתוב כל טקסט למשתמש בעברית בלבד.',
+        stop: (line) => 'בדיקת שפה נכשלה: התשובה הסופית שכתבת למשתמש יצאה באנגלית ("' + line +
+            '"). המשתמש דורש שכל טקסט גלוי — שורות התקדמות ותשובה סופית — יהיה בעברית. ' +
+            'כתוב עכשיו את התשובה הסופית מחדש, כולה בעברית (קוד, פקודות, שמות קבצים ומזהים נשארים כמו שהם), ' +
+            'בלי להריץ שוב כלים.'
+    },
+    ar: {
+        reminder: 'يجب أن تكتب باللغة العربية كل نص يراه المستخدم: الإجابات، وأسطر التقدم القصيرة بين الأدوات، ' +
+            'وأوصاف الأوامر، وأسماء خطوات المهمة، ومربع الملخص، والإجابة النهائية — من السطر الأول حتى الأخير، ' +
+            'حتى عندما تكون مخرجات الأدوات بالإنجليزية. تبقى الشيفرة والأوامر ورسائل commit وأسماء الملفات والمعرّفات بلغتها الأصلية.',
+        englishPrompt: 'انتبه: هذه الرسالة مكتوبة في معظمها بالإنجليزية، وغالبًا هي تعليمات كتبتها جلسة أخرى أو نص ملصق. ' +
+            'هذا ليس سببًا للرد بالإنجليزية: من أول سطر تكتبه وكل سطر بعده، بالعربية.',
+        compact: 'ملخص المحادثة حتى الآن مكتوب بالإنجليزية لأنه أُنشئ هكذا عند الضغط. هذا لا يغيّر لغة الإجابات: ' +
+            'تابع الكتابة للمستخدم بالعربية.',
+        post: 'تذكير: كل نص يراه المستخدم (أسطر التقدم، أوصاف الأوامر، الإجابة النهائية) — بالعربية.',
+        postWarn: (line) => 'تحذير: آخر سطر كتبته للمستخدم خرج بالإنجليزية ("' + line +
+            '"). من الآن اكتب كل نص للمستخدم بالعربية فقط.',
+        stop: (line) => 'فشل فحص اللغة: الإجابة النهائية التي كتبتها للمستخدم خرجت بالإنجليزية ("' + line +
+            '"). يطلب المستخدم أن يكون كل نص ظاهر — أسطر التقدم والإجابة النهائية — بالعربية. ' +
+            'أعد كتابة الإجابة النهائية الآن كلها بالعربية (تبقى الشيفرة والأوامر وأسماء الملفات والمعرّفات كما هي)، ' +
+            'دون تشغيل الأدوات مرة أخرى.'
+    }
+};
+
+function textsFor(lang) {
+    return Object.prototype.hasOwnProperty.call(TEXTS, lang) ? TEXTS[lang] : TEXTS.he;
+}
 
 function clean(text) {
     return text
@@ -50,9 +82,10 @@ function clean(text) {
 function isEnglish(text) {
     if (typeof text !== 'string' || !text) return false;
     const t = clean(text);
-    const heb = (t.match(/[\u0590-\u05ff]/g) || []).length;
+    // Hebrew and Arabic letters (Arabic, its supplement and presentation forms).
+    const own = (t.match(/[\u0590-\u05ff\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufeff]/g) || []).length;
     const lat = (t.match(/[A-Za-z]/g) || []).length;
-    return lat >= MIN_LATIN && lat / Math.max(1, heb + lat) > MAX_LATIN_SHARE;
+    return lat >= MIN_LATIN && lat / Math.max(1, own + lat) > MAX_LATIN_SHARE;
 }
 
 function isRealUserMessage(content) {
@@ -123,11 +156,12 @@ function asciiJson(value) {
 }
 
 // Returns the hook's JSON output for this input, or null for none.
-function respond(mode, data) {
+function respond(mode, data, lang) {
+    const T = textsFor(lang);
     if (mode === 'prompt' || mode === 'session') {
-        let msg = REMINDER;
-        if (mode === 'prompt' && isEnglish(data.prompt)) msg += ' ' + ENGLISH_PROMPT_NOTE;
-        else if (mode === 'session' && data.source === 'compact') msg += ' ' + COMPACT_NOTE;
+        let msg = T.reminder;
+        if (mode === 'prompt' && isEnglish(data.prompt)) msg += ' ' + T.englishPrompt;
+        else if (mode === 'session' && data.source === 'compact') msg += ' ' + T.compact;
         const hookEventName = mode === 'prompt' ? 'UserPromptSubmit' : 'SessionStart';
         return { hookSpecificOutput: { hookEventName, additionalContext: msg } };
     }
@@ -136,10 +170,9 @@ function respond(mode, data) {
         try { last = lastAssistantText(data.transcript_path); } catch (_) { last = null; }
         let msg;
         if (last && isEnglish(last)) {
-            msg = 'אזהרה: השורה האחרונה שכתבת למשתמש יצאה באנגלית ("' + firstLine(last, 80) +
-                '"). מעכשיו כתוב כל טקסט למשתמש בעברית בלבד.';
+            msg = T.postWarn(firstLine(last, 80));
         } else if (bumpCounter(data.session_id) % REMIND_EVERY === 0) {
-            msg = POST_REMINDER;
+            msg = T.post;
         } else {
             return null;
         }
@@ -154,13 +187,7 @@ function respond(mode, data) {
         try { final = lastAssistantText(data.transcript_path); } catch (_) { final = null; }
     }
     if (!final || !isEnglish(final)) return null;
-    return {
-        decision: 'block',
-        reason: 'בדיקת שפה נכשלה: התשובה הסופית שכתבת למשתמש יצאה באנגלית ("' + firstLine(final, 120) +
-            '"). המשתמש דורש שכל טקסט גלוי — שורות התקדמות ותשובה סופית — יהיה בעברית. ' +
-            'כתוב עכשיו את התשובה הסופית מחדש, כולה בעברית (קוד, פקודות, שמות קבצים ומזהים נשארים כמו שהם), ' +
-            'בלי להריץ שוב כלים.'
-    };
+    return { decision: 'block', reason: T.stop(firstLine(final, 120)) };
 }
 
 module.exports = { respond, isEnglish, lastAssistantText };
@@ -174,7 +201,7 @@ if (require.main === module) {
         try {
             const raw = Buffer.concat(chunks).toString('utf8').replace(/^\ufeff/, '');
             if (!raw.trim()) return;
-            const out = respond(mode, JSON.parse(raw) || {});
+            const out = respond(mode, JSON.parse(raw) || {}, process.argv[3]);
             if (out) process.stdout.write(asciiJson(out));
         } catch (_) { }
     });

@@ -23,6 +23,9 @@ param(
     [string]$HebrewUi,
     [Alias('CodeHebrew')]
     [string]$ClaudeCodeHebrew,
+    # Language of options E and F: he, ar or auto (the default: Arabic when the
+    # patcher window is Arabic, else Hebrew).
+    [string]$AssistLanguage,
     # The patcher opens a window by default; -Console keeps the text menu.
     [switch]$Console,
     # Window language: en, ar or he (default: the last choice, else the Windows language).
@@ -49,6 +52,7 @@ if (-not $ForceEnglishLocale -and $env:CLAUDE_RTL_FORCE_EN_LOCALE) { $ForceEngli
 if (-not $Rtl -and $env:CLAUDE_RTL_TEXT) { $Rtl = $env:CLAUDE_RTL_TEXT }
 if (-not $HebrewUi -and $env:CLAUDE_RTL_HEBREW_UI) { $HebrewUi = $env:CLAUDE_RTL_HEBREW_UI }
 if (-not $ClaudeCodeHebrew -and $env:CLAUDE_RTL_CLAUDE_CODE_HEBREW) { $ClaudeCodeHebrew = $env:CLAUDE_RTL_CLAUDE_CODE_HEBREW }
+if (-not $AssistLanguage -and $env:CLAUDE_RTL_ASSIST_LANGUAGE) { $AssistLanguage = $env:CLAUDE_RTL_ASSIST_LANGUAGE }
 if (-not $Console -and $env:CLAUDE_RTL_CONSOLE -eq '1') { $Console = $true }
 if (-not $GuiLanguage -and $env:CLAUDE_RTL_GUI_LANGUAGE) { $GuiLanguage = $env:CLAUDE_RTL_GUI_LANGUAGE }
 
@@ -68,7 +72,7 @@ if (-not $IsAdmin -and -not $GuiPreview) {
     # boundary), so stage them in HKCU -- shared with the elevated same-user child,
     # which consumes and deletes them. HKCU is standard-user-writable, so the staged
     # values are treated as UNTRUSTED and sanitized before they touch the payload.
-    if ($CustomFont -or $CustomFontScope -or $CustomFontPlacement -or $FixBrowserFingerprint -or $ForceEnglishLocale -or $Rtl -or $HebrewUi -or $ClaudeCodeHebrew -or $Console -or $GuiLanguage) {
+    if ($CustomFont -or $CustomFontScope -or $CustomFontPlacement -or $FixBrowserFingerprint -or $ForceEnglishLocale -or $Rtl -or $HebrewUi -or $ClaudeCodeHebrew -or $AssistLanguage -or $Console -or $GuiLanguage) {
         try {
             New-Item -Path 'HKCU:\Software\ClaudeRtlPatch' -Force | Out-Null
             if ($CustomFont)      { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'CustomFontPending' -Value $CustomFont }
@@ -79,6 +83,7 @@ if (-not $IsAdmin -and -not $GuiPreview) {
             if ($Rtl) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'RtlPending' -Value $Rtl }
             if ($HebrewUi) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'HebrewUiPending' -Value $HebrewUi }
             if ($ClaudeCodeHebrew) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'ClaudeCodeHebrewPending' -Value $ClaudeCodeHebrew }
+            if ($AssistLanguage) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'AssistLanguagePending' -Value $AssistLanguage }
             if ($Console) { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'ConsolePending' -Value '1' }
             # A preference, not a one-shot request: the window reads it on every run.
             if ($GuiLanguage -in 'en', 'ar', 'he') { Set-ItemProperty -Path 'HKCU:\Software\ClaudeRtlPatch' -Name 'GuiLanguage' -Value $GuiLanguage }
@@ -892,7 +897,8 @@ $FORCE_EN_LOCALE_MAIN_CODE = @'
 # mode placeholder is replaced at patch time.
 $HEBREW_UI_CODE = @'
 // --- CLAUDE HEBREW UI START ---
-// Hebrew interface (optional, -HebrewUi menu|auto).
+// Hebrew (or Arabic) interface (optional, -HebrewUi menu|auto; the language comes
+// from -AssistLanguage or the patcher window: cfg.locale 'he' or 'ar').
 // claude.ai already ships Anthropic's own Hebrew UI catalog (/i18n/s/he.json) and
 // lists "he" as an RTL locale; only the language picker leaves it out. The picker
 // offers the base locales plus GrowthBook dynamic config "witty_scone_main"
@@ -1076,7 +1082,9 @@ function profileWithLocale(text, locale) {
     } catch (e) { return null; }
 }
 
-        var LOCALE = HEBREW_LOCALE;
+        // The interface language to unlock: 'he' (default) or 'ar'. Arabic has its own
+        // full catalog too, is refused by the server the same way, and is RTL as well.
+        var LOCALE = cfg && cfg.locale === 'ar' ? 'ar' : HEBREW_LOCALE;
         var LS_APPLIED = 'claude-rtl-patch:hebrew-ui-applied';
         var LS_PREV = 'claude-rtl-patch:hebrew-ui-prev';
         var LS_CHOICE = 'claude-rtl-patch:hebrew-ui-choice';
@@ -1139,7 +1147,7 @@ function profileWithLocale(text, locale) {
         // chats, editors and code are left alone. A first, low-priority layer, so
         // Claude's own alignment (centered text, for example) still wins.
         function ltrLayoutCss() {
-            var H = ':root:lang(he) ';
+            var H = ':root:lang(' + LOCALE + ') ';
             var SKIP = ':not([dir],[dir] *,[contenteditable],[contenteditable] *,pre,pre *,code,kbd,kbd *,svg,svg *,.katex,.katex *,.whitespace-pre)';
             return '@layer claude-rtl-ltr-layout{' +
                 H + 'body{text-align:left}' +
@@ -1223,7 +1231,7 @@ function profileWithLocale(text, locale) {
         }
 
         function rewrite(text) {
-            return rewriteBootstrapText(text, { catalogLocales: catalogs(), forceAccountLocale: lsGet(SPA_LOCALE) === LOCALE });
+            return rewriteBootstrapText(text, { locale: LOCALE, catalogLocales: catalogs(), forceAccountLocale: lsGet(SPA_LOCALE) === LOCALE });
         }
 
         var nativeFetch = window.fetch;
@@ -1279,7 +1287,7 @@ function profileWithLocale(text, locale) {
                     return nativeFetch.call(self, url, { method: 'GET', headers: h, credentials: init.credentials || 'same-origin' })
                         .then(function (res) { return res.ok ? res.text() : null; })
                         .then(function (text) {
-                            var body = text === null ? null : profileWithLocale(text);
+                            var body = text === null ? null : profileWithLocale(text, LOCALE);
                             return body === null ? refused
                                 : new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
                         }).catch(keep);
@@ -1301,7 +1309,7 @@ function profileWithLocale(text, locale) {
                 if (init && typeof init.body === 'string' && isProfileUrl(reqUrl(input), location.href)) {
                     picked = localeOfUpdate(reqMethod(input, init), init.body);
                 }
-                if (picked && isLocaleOnlyUpdate(reqMethod(input, init), init.body) && hebrewAvailable()) {
+                if (picked && isLocaleOnlyUpdate(reqMethod(input, init), init.body, LOCALE) && hebrewAvailable()) {
                     return answerLocaleUpdate(this, arguments, reqUrl(input), init).then(rememberPick(picked));
                 }
             } catch (_) {}
@@ -1327,7 +1335,7 @@ function profileWithLocale(text, locale) {
         if (window.__claudeRtlHebrewUiPreload) return; // once per window, like the RTL payload
         window.__claudeRtlHebrewUiPreload = true;
         if (window.top !== window || location.hostname !== 'claude.ai') return;
-        var cfg = { mode: '__HEBREW_UI_MODE__', keepLtr: '__HEBREW_UI_KEEP_LTR__' === 'on', applyId: '__HEBREW_UI_APPLY_ID__' };
+        var cfg = { mode: '__HEBREW_UI_MODE__', locale: '__HEBREW_UI_LOCALE__', keepLtr: '__HEBREW_UI_KEEP_LTR__' === 'on', applyId: '__HEBREW_UI_APPLY_ID__' };
         if (cfg.mode.indexOf('__') === 0) return; // unreplaced placeholder: stay off
         var electron = require('electron');
         if (process.contextIsolated === false) { claudeHebrewUi(cfg); return; }
@@ -2086,7 +2094,8 @@ $BROWSER_FP_MAIN_CODE = @'
 $CLAUDE_CODE_HEBREW_HELPER = @'
 // --- CLAUDE CODE HEBREW HELPER START ---
 'use strict';
-// Optional "Claude Code in Hebrew" (patch.ps1 -ClaudeCodeHebrew, menu option F).
+// Optional "Claude Code in Hebrew" or Arabic (patch.ps1 -ClaudeCodeHebrew, menu option F;
+// the language comes from -AssistLanguage / the patcher window, see patch.ps1).
 // Installs into / removes from a Claude Code config folder (normally ~\.claude):
 //   hooks\claude-rtl-hebrew.cjs          the hook script, run by the same node.exe
 //                                        the patch uses (no Python needed)
@@ -2108,9 +2117,17 @@ const path = require('path');
 const HOOK_FILE = 'claude-rtl-hebrew.cjs';
 // The first version of this option ran a PowerShell hook; replaced on install.
 const OLD_HOOK_FILE = 'claude-rtl-hebrew.ps1';
-const STYLE_FILE = 'claude-rtl-hebrew.md';
-const STYLE_NAME = 'hebrew';
-const LANGUAGE = 'hebrew';
+// Per language: the output style (file and name), the "language" setting and
+// the keys of its texts in files.json. The hook script is the same for both.
+const LANGS = {
+    he: { styleFile: 'claude-rtl-hebrew.md', styleName: 'hebrew', language: 'hebrew', outputStyle: 'outputStyle', claudeMd: 'claudeMd' },
+    ar: { styleFile: 'claude-rtl-arabic.md', styleName: 'arabic', language: 'arabic', outputStyle: 'outputStyleAr', claudeMd: 'claudeMdAr' }
+};
+const STYLE_FILE = LANGS.he.styleFile;
+const STYLE_FILES = Object.keys(LANGS).map(k => LANGS[k].styleFile);
+const LANGUAGES = Object.keys(LANGS).map(k => LANGS[k].language);
+const STYLE_NAMES = Object.keys(LANGS).map(k => LANGS[k].styleName);
+function langOf(code) { return LANGS[code] ? code : 'he'; }
 const MD_START = '<!-- claude-rtl-patch:hebrew START. Managed by the Claude RTL patch (option F); changes here are replaced. -->';
 const MD_END = '<!-- claude-rtl-patch:hebrew END -->';
 // [event, mode argument, matcher]
@@ -2120,8 +2137,8 @@ const EVENTS = [
     ['PostToolUse', 'post', null],
     ['Stop', 'stop', null]
 ];
-// A heading "# <language>" in Hebrew: someone already wrote language rules.
-const LANGUAGE_HEADING = /^#{1,6}[ \t]*\u05e9\u05e4\u05d4[ \t]*$/m;
+// A heading "# <language>" in Hebrew or Arabic: someone already wrote language rules.
+const LANGUAGE_HEADING = /^#{1,6}[ \t]*(\u05e9\u05e4\u05d4|\u0627\u0644\u0644\u063a\u0629)[ \t]*$/m;
 
 function isLink(p) {
     try { return fs.lstatSync(p).isSymbolicLink(); } catch (_) { return false; }
@@ -2158,16 +2175,16 @@ function removeFile(p) {
 // Both paths absolute and quoted, with forward slashes: the command works the
 // same whether Claude Code runs it through Git Bash or cmd.exe, and does not
 // depend on node being on the PATH Claude Code sees.
-function hookCommand(dir, mode, nodePath) {
+function hookCommand(dir, mode, nodePath, lang) {
     const slash = (s) => s.replace(/\\/g, '/');
-    return '"' + slash(nodePath) + '" "' + slash(path.join(dir, 'hooks', HOOK_FILE)) + '" ' + mode;
+    return '"' + slash(nodePath) + '" "' + slash(path.join(dir, 'hooks', HOOK_FILE)) + '" ' + mode + (lang === 'ar' ? ' ar' : '');
 }
 
 function isOurs(hook) {
     return !!(hook && typeof hook.command === 'string' && /claude-rtl-hebrew\.(cjs|ps1)\b/.test(hook.command));
 }
 
-// Commands of other hooks that look like a Hebrew-language setup of their own.
+// Commands of other hooks that look like a Hebrew or Arabic setup of their own.
 function foreignHebrewHooks(settings) {
     const found = [];
     const hooks = settings && settings.hooks;
@@ -2175,7 +2192,7 @@ function foreignHebrewHooks(settings) {
     for (const event of Object.keys(hooks)) {
         for (const group of Array.isArray(hooks[event]) ? hooks[event] : []) {
             for (const h of (group && Array.isArray(group.hooks)) ? group.hooks : []) {
-                if (h && typeof h.command === 'string' && /hebrew/i.test(h.command) && !isOurs(h)) found.push(h.command);
+                if (h && typeof h.command === 'string' && /hebrew|arabic/i.test(h.command) && !isOurs(h)) found.push(h.command);
             }
         }
     }
@@ -2207,12 +2224,12 @@ function stripOurHooks(settings, prune) {
     return removed;
 }
 
-function addOurHooks(settings, dir, nodePath) {
+function addOurHooks(settings, dir, nodePath, lang) {
     if (!settings.hooks || typeof settings.hooks !== 'object' || Array.isArray(settings.hooks)) settings.hooks = {};
     for (const [event, mode, matcher] of EVENTS) {
         const group = {};
         if (matcher) group.matcher = matcher;
-        group.hooks = [{ type: 'command', command: hookCommand(dir, mode, nodePath), timeout: 15 }];
+        group.hooks = [{ type: 'command', command: hookCommand(dir, mode, nodePath, lang), timeout: 15 }];
         if (!Array.isArray(settings.hooks[event])) settings.hooks[event] = [];
         settings.hooks[event].push(group);
     }
@@ -2223,15 +2240,15 @@ function detectIndent(text) {
     return m ? m[1] : 2;
 }
 
-// Another output style file (not ours) that declares the name "hebrew".
-function foreignStyle(stylesDir) {
+// Another output style file (not ours) that declares this name ("hebrew", "arabic").
+function foreignStyle(stylesDir, name) {
     let names;
     try { names = fs.readdirSync(stylesDir); } catch (_) { return null; }
     for (const n of names) {
-        if (n === STYLE_FILE || !/\.md$/i.test(n)) continue;
+        if (STYLE_FILES.indexOf(n) >= 0 || !/\.md$/i.test(n)) continue;
         const text = readText(path.join(stylesDir, n)) || '';
         const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
-        if (fm && /^name:[ \t]*["']?hebrew["']?[ \t]*$/im.test(fm[1])) return n;
+        if (fm && new RegExp('^name:[ \\t]*["\']?' + name + '["\']?[ \\t]*$', 'im').test(fm[1])) return n;
     }
     return null;
 }
@@ -2263,17 +2280,21 @@ function paths(dir) {
         hookFile: path.join(dir, 'hooks', HOOK_FILE),
         oldHookFile: path.join(dir, 'hooks', OLD_HOOK_FILE),
         stylesDir: path.join(dir, 'output-styles'),
-        styleFile: path.join(dir, 'output-styles', STYLE_FILE),
+        styleFiles: STYLE_FILES.map(f => path.join(dir, 'output-styles', f)),
         settings: path.join(dir, 'settings.json'),
         claudeMd: path.join(dir, 'CLAUDE.md')
     };
 }
 
-function install(dir, files, manifestFile, nodePath) {
+function install(dir, files, manifestFile, nodePath, langCode) {
+    const lang = langOf(langCode);
+    const L = LANGS[lang];
     const p = paths(path.resolve(dir));
+    const styleFile = path.join(p.stylesDir, L.styleFile);
+    if (typeof files[L.outputStyle] !== 'string' || typeof files[L.claudeMd] !== 'string') throw new Error('no ' + lang + ' texts in the files to install');
     const report = { action: 'install', dir: p.dir, hooks: '', outputStyle: '', claudeMd: '', language: '', outputStyleSetting: '', notes: [] };
     if (typeof nodePath !== 'string' || !path.isAbsolute(nodePath)) throw new Error('the absolute path of node.exe is required');
-    assertNoLinks([p.dir, p.hooksDir, p.hookFile, p.oldHookFile, p.stylesDir, p.styleFile, p.settings, p.claudeMd]);
+    assertNoLinks([p.dir, p.hooksDir, p.hookFile, p.oldHookFile, p.stylesDir].concat(p.styleFiles, [p.settings, p.claudeMd]));
 
     // Read and validate everything before writing anything.
     const settingsText = readText(p.settings);
@@ -2306,13 +2327,16 @@ function install(dir, files, manifestFile, nodePath) {
         report.hooks = 'skipped';
         report.notes.push('Hebrew hooks of your own are already set (' + foreign[0] + '); not adding a second set.');
     } else {
-        addOurHooks(settings, p.dir, nodePath);
+        addOurHooks(settings, p.dir, nodePath, lang);
         report.hooks = 'installed';
     }
-    if (settings.language === undefined) { settings.language = LANGUAGE; mine.language = true; report.language = 'set'; }
-    else report.language = settings.language === LANGUAGE ? 'already' : 'kept';
-    if (settings.outputStyle === undefined) { settings.outputStyle = STYLE_NAME; mine.outputStyle = true; report.outputStyleSetting = 'set'; }
-    else report.outputStyleSetting = settings.outputStyle === STYLE_NAME ? 'already' : 'kept';
+    // Values an earlier install of the other language set are ours to switch.
+    if (mine.language && settings.language !== L.language && LANGUAGES.indexOf(settings.language) >= 0) delete settings.language;
+    if (mine.outputStyle && settings.outputStyle !== L.styleName && STYLE_NAMES.indexOf(settings.outputStyle) >= 0) delete settings.outputStyle;
+    if (settings.language === undefined) { settings.language = L.language; mine.language = true; report.language = 'set'; }
+    else report.language = settings.language === L.language ? 'already' : 'kept';
+    if (settings.outputStyle === undefined) { settings.outputStyle = L.styleName; mine.outputStyle = true; report.outputStyleSetting = 'set'; }
+    else report.outputStyleSetting = settings.outputStyle === L.styleName ? 'already' : 'kept';
     if (JSON.stringify(settings) !== original) {
         const backup = p.settings + '.before-claude-rtl';
         if (settingsText !== null && !fs.existsSync(backup)) fs.writeFileSync(backup, settingsText, 'utf8');
@@ -2321,19 +2345,20 @@ function install(dir, files, manifestFile, nodePath) {
     }
 
     // Output style
-    const otherStyle = foreignStyle(p.stylesDir);
+    for (const f of p.styleFiles) if (f !== styleFile) removeFile(f);   // the other language's
+    const otherStyle = foreignStyle(p.stylesDir, L.styleName);
     if (otherStyle) {
-        removeFile(p.styleFile);
+        removeFile(styleFile);
         report.outputStyle = 'skipped';
-        report.notes.push('An output style named "hebrew" already exists (' + otherStyle + '); using it.');
+        report.notes.push('An output style named "' + L.styleName + '" already exists (' + otherStyle + '); using it.');
     } else {
-        writeAtomic(p.styleFile, files.outputStyle, false);
+        writeAtomic(styleFile, files[L.outputStyle], false);
         report.outputStyle = 'installed';
     }
 
     // CLAUDE.md
     const crlf = mdText !== null && /\r\n/.test(mdText);
-    const block = (MD_START + '\n' + files.claudeMd.replace(/\s+$/, '') + '\n' + MD_END + '\n');
+    const block = (MD_START + '\n' + files[L.claudeMd].replace(/\s+$/, '') + '\n' + MD_END + '\n');
     const blockEol = crlf ? block.replace(/\n/g, '\r\n') : block;
     const stripped = mdText === null ? null : stripSection(mdText);
     if (stripped !== null) {
@@ -2353,6 +2378,7 @@ function install(dir, files, manifestFile, nodePath) {
         report.claudeMd = 'installed';
     }
 
+    mine.lang = lang;
     all[key] = mine;
     saveManifest(manifestFile, all);
     return report;
@@ -2362,7 +2388,7 @@ function remove(dir, manifestFile) {
     const p = paths(path.resolve(dir));
     const report = { action: 'remove', dir: p.dir, hooks: '', outputStyle: '', claudeMd: '', language: '', outputStyleSetting: '', notes: [] };
     if (!fs.existsSync(p.dir)) { report.hooks = report.outputStyle = report.claudeMd = 'absent'; return report; }
-    assertNoLinks([p.dir, p.hooksDir, p.hookFile, p.oldHookFile, p.stylesDir, p.styleFile, p.settings, p.claudeMd]);
+    assertNoLinks([p.dir, p.hooksDir, p.hookFile, p.oldHookFile, p.stylesDir].concat(p.styleFiles, [p.settings, p.claudeMd]));
     const all = loadManifest(manifestFile);
     const key = p.dir.toLowerCase();
     const mine = all[key] || {};
@@ -2376,8 +2402,8 @@ function remove(dir, manifestFile) {
         if (settings && typeof settings === 'object' && !Array.isArray(settings)) {
             const n = stripOurHooks(settings, true);
             report.hooks = n ? 'removed' : 'absent';
-            if (mine.language && settings.language === LANGUAGE) { delete settings.language; report.language = 'removed'; }
-            if (mine.outputStyle && settings.outputStyle === STYLE_NAME) { delete settings.outputStyle; report.outputStyleSetting = 'removed'; }
+            if (mine.language && LANGUAGES.indexOf(settings.language) >= 0) { delete settings.language; report.language = 'removed'; }
+            if (mine.outputStyle && STYLE_NAMES.indexOf(settings.outputStyle) >= 0) { delete settings.outputStyle; report.outputStyleSetting = 'removed'; }
             if (mine.createdSettings && Object.keys(settings).length === 0) removeFile(p.settings);
             else if (JSON.stringify(settings) !== JSON.stringify(JSON.parse(settingsText))) {
                 writeAtomic(p.settings, JSON.stringify(settings, null, detectIndent(settingsText)) + '\n', false);
@@ -2389,7 +2415,9 @@ function remove(dir, manifestFile) {
 
     removeFile(p.hookFile);
     removeFile(p.oldHookFile);
-    report.outputStyle = removeFile(p.styleFile) ? 'removed' : 'absent';
+    let styleRemoved = false;
+    for (const f of p.styleFiles) if (removeFile(f)) styleRemoved = true;
+    report.outputStyle = styleRemoved ? 'removed' : 'absent';
 
     const mdText = readText(p.claudeMd);
     const stripped = mdText === null ? null : stripSection(mdText);
@@ -2412,15 +2440,15 @@ function asciiJson(value) {
     return JSON.stringify(value).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
-module.exports = { install, remove, hookCommand, foreignHebrewHooks, stripOurHooks, stripSection, MD_START, MD_END, HOOK_FILE, STYLE_FILE };
+module.exports = { install, remove, hookCommand, foreignHebrewHooks, stripOurHooks, stripSection, MD_START, MD_END, HOOK_FILE, STYLE_FILE, LANGS };
 
 if (require.main === module) {
-    // Usage: node claude-code-hebrew.cjs install <claudeDir> <files.json> <manifest.json> <node.exe>
+    // Usage: node claude-code-hebrew.cjs install <claudeDir> <files.json> <manifest.json> <node.exe> [he|ar]
     //        node claude-code-hebrew.cjs remove  <claudeDir> <manifest.json>
-    const [action, dir, a, b, c] = process.argv.slice(2);
+    const [action, dir, a, b, c, d] = process.argv.slice(2);
     try {
         let report;
-        if (action === 'install' && dir && a && b && c) report = install(dir, JSON.parse(fs.readFileSync(a, 'utf8')), b, c);
+        if (action === 'install' && dir && a && b && c) report = install(dir, JSON.parse(fs.readFileSync(a, 'utf8')), b, c, d);
         else if (action === 'remove' && dir && a) report = remove(dir, a);
         else throw new Error('usage: claude-code-hebrew.cjs install <dir> <files.json> <manifest.json> <node.exe> | remove <dir> <manifest.json>');
         report.ok = true;
@@ -2439,9 +2467,11 @@ if (require.main === module) {
 $CLAUDE_CODE_HEBREW_FILES = @'
 // --- CLAUDE CODE HEBREW FILES START ---
 {
- "hook": "'use strict';\n// claude-rtl-hebrew.cjs -- Claude Code hook that keeps the text Claude shows the\n// user in Hebrew (installed by the Claude RTL patch, option F / -ClaudeCodeHebrew).\n// Runs on the node.exe the patch itself uses; starts in a few hundredths of a\n// second, so it can run after every tool call.\n//\n// One script for four hook events; the first argument says which:\n//   session  SessionStart      the Hebrew reminder (after a compaction, also a note\n//                              that the summary being English changes nothing)\n//   prompt   UserPromptSubmit  the reminder (plus a note when the message itself is\n//                              mostly English: a pasted text or another session's brief)\n//   post     PostToolUse       a warning quoting the last line Claude wrote if it was\n//                              English, otherwise a short reminder every 4th tool call\n//   stop     Stop              blocks a final answer written mostly in English and\n//                              asks for it again in Hebrew (once per turn, never a loop)\n//\n// Writes ASCII-only JSON, so no console code page can garble the Hebrew. Never\n// fails loudly: any error means no output and exit code 0.\n\nconst fs = require('fs');\nconst os = require('os');\nconst path = require('path');\n\nconst MIN_LATIN = 25;          // fewer Latin letters than this = not worth checking\nconst MAX_LATIN_SHARE = 0.5;   // Latin share of all letters above which the text counts as English\nconst REMIND_EVERY = 4;        // post: the routine reminder goes out on every Nth tool call\nconst TAIL_BYTES = 400000;\n\nconst REMINDER = '\u05d7\u05d5\u05d1\u05d4 \u05dc\u05db\u05ea\u05d5\u05d1 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d0\u05ea \u05db\u05dc \u05d4\u05d8\u05e7\u05e1\u05d8 \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e8\u05d5\u05d0\u05d4: \u05d4\u05ea\u05e9\u05d5\u05d1\u05d5\u05ea, \u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea \u05d4\u05e7\u05e6\u05e8\u05d5\u05ea \u05d1\u05d9\u05df \u05d4\u05db\u05dc\u05d9\u05dd, ' +\n    '\u05ea\u05d9\u05d0\u05d5\u05e8\u05d9 \u05d4\u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05e9\u05de\u05d5\u05ea \u05e9\u05dc\u05d1\u05d9 \u05d4\u05de\u05e9\u05d9\u05de\u05d4, \u05ea\u05d9\u05d1\u05ea \u05d4\u05e1\u05d9\u05db\u05d5\u05dd \u05d5\u05d4\u05ea\u05e9\u05d5\u05d1\u05d4 \u05d4\u05e1\u05d5\u05e4\u05d9\u05ea \u2014 \u05de\u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4 \u05d5\u05e2\u05d3 \u05d4\u05d0\u05d7\u05e8\u05d5\u05e0\u05d4, ' +\n    '\u05d2\u05dd \u05db\u05e9\u05d4\u05e4\u05dc\u05d8 \u05e9\u05dc \u05d4\u05db\u05dc\u05d9\u05dd \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea. \u05e7\u05d5\u05d3, \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05d4\u05d5\u05d3\u05e2\u05d5\u05ea commit, \u05e9\u05de\u05d5\u05ea \u05e7\u05d1\u05e6\u05d9\u05dd \u05d5\u05de\u05d6\u05d4\u05d9\u05dd \u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05d1\u05e9\u05e4\u05ea \u05d4\u05de\u05e7\u05d5\u05e8.';\n// A conversation that opens in English tends to stay English, reminders or not.\nconst ENGLISH_PROMPT_NOTE = '\u05e9\u05d9\u05dd \u05dc\u05d1: \u05d4\u05d4\u05d5\u05d3\u05e2\u05d4 \u05d4\u05d6\u05d5 \u05db\u05ea\u05d5\u05d1\u05d4 \u05d1\u05e8\u05d5\u05d1\u05d4 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05db\u05e0\u05e8\u05d0\u05d4 \u05d4\u05e0\u05d7\u05d9\u05d4 \u05e9\u05db\u05ea\u05d1 \u05e1\u05e9\u05df \u05d0\u05d7\u05e8 \u05d0\u05d5 \u05d8\u05e7\u05e1\u05d8 \u05de\u05d5\u05d3\u05d1\u05e7. ' +\n    '\u05d6\u05d5 \u05dc\u05d0 \u05e1\u05d9\u05d1\u05d4 \u05dc\u05e2\u05e0\u05d5\u05ea \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea: \u05db\u05d1\u05e8 \u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4 \u05e9\u05ea\u05db\u05ea\u05d5\u05d1, \u05d5\u05db\u05dc \u05e9\u05d5\u05e8\u05d4 \u05d0\u05d7\u05e8\u05d9\u05d4, \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea.';\n// The summary a compaction writes is English.\nconst COMPACT_NOTE = '\u05d4\u05e1\u05d9\u05db\u05d5\u05dd \u05e9\u05dc \u05d4\u05e9\u05d9\u05d7\u05d4 \u05e2\u05d3 \u05db\u05d4 \u05db\u05ea\u05d5\u05d1 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05db\u05d9 \u05db\u05da \u05e0\u05d5\u05e6\u05e8 \u05d1\u05d3\u05d7\u05d9\u05e1\u05d4. \u05d4\u05d5\u05d0 \u05dc\u05d0 \u05de\u05e9\u05e0\u05d4 \u05d0\u05ea \u05e9\u05e4\u05ea \u05d4\u05ea\u05e9\u05d5\u05d1\u05d5\u05ea: ' +\n    '\u05d4\u05de\u05e9\u05da \u05dc\u05db\u05ea\u05d5\u05d1 \u05dc\u05de\u05e9\u05ea\u05de\u05e9 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea.';\nconst POST_REMINDER = '\u05ea\u05d6\u05db\u05d5\u05e8\u05ea: \u05db\u05dc \u05d8\u05e7\u05e1\u05d8 \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e8\u05d5\u05d0\u05d4 (\u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea, \u05ea\u05d9\u05d0\u05d5\u05e8\u05d9 \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05ea\u05e9\u05d5\u05d1\u05d4 \u05e1\u05d5\u05e4\u05d9\u05ea) \u2014 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea.';\n\nfunction clean(text) {\n    return text\n        .replace(/```[\\s\\S]*?```/g, ' ')          // code blocks\n        .replace(/`[^`]*`/g, ' ')                  // inline code\n        .replace(/\\]\\([^)]*\\)/g, ']')              // link targets\n        .replace(/https?:\\/\\/\\S+/g, ' ')           // URLs\n        .replace(/\\S*[\\/\\\\._:=#@$<>{}]\\S*/g, ' ')  // paths, files, identifiers\n        .replace(/\\b[A-Z0-9_]{2,}\\b/g, ' ');       // ALLCAPS / acronyms\n}\n\nfunction isEnglish(text) {\n    if (typeof text !== 'string' || !text) return false;\n    const t = clean(text);\n    const heb = (t.match(/[\\u0590-\\u05ff]/g) || []).length;\n    const lat = (t.match(/[A-Za-z]/g) || []).length;\n    return lat >= MIN_LATIN && lat / Math.max(1, heb + lat) > MAX_LATIN_SHARE;\n}\n\nfunction isRealUserMessage(content) {\n    if (typeof content === 'string') return true;\n    return Array.isArray(content) && content.some(b => b && b.type === 'text');\n}\n\n// The last text Claude wrote in the current turn, read from the end of the\n// transcript only (fast on huge transcripts), walking backwards until the\n// user's last real message.\nfunction lastAssistantText(file) {\n    if (typeof file !== 'string' || !file) return null;\n    let fd;\n    try { fd = fs.openSync(file, 'r'); } catch (_) { return null; }\n    let data, cut;\n    try {\n        const size = fs.fstatSync(fd).size;\n        const start = Math.max(0, size - TAIL_BYTES);\n        const buf = Buffer.alloc(size - start);\n        let read = 0;\n        while (read < buf.length) {\n            const n = fs.readSync(fd, buf, read, buf.length - read, start + read);\n            if (n <= 0) break;\n            read += n;\n        }\n        data = buf.subarray(0, read).toString('utf8');\n        cut = start > 0;\n    } finally { fs.closeSync(fd); }\n    const lines = data.split('\\n');\n    const first = cut ? 1 : 0;   // a cut first line is not JSON\n    for (let i = lines.length - 1; i >= first; i--) {\n        const line = lines[i];\n        if (!/\"type\"\\s*:\\s*\"(user|assistant)\"/.test(line)) continue;\n        let row;\n        try { row = JSON.parse(line); } catch (_) { continue; }\n        const content = row && row.message && row.message.content;\n        if (row.type === 'user') {\n            if (isRealUserMessage(content)) return null;\n        } else if (row.type === 'assistant' && Array.isArray(content)) {\n            const texts = content.filter(b => b && b.type === 'text' && typeof b.text === 'string' && b.text.trim());\n            if (texts.length) return texts[texts.length - 1].text;\n        }\n    }\n    return null;\n}\n\n// Tool calls per session, in a small file under %TEMP%. Returns the new count.\nfunction bumpCounter(sessionId) {\n    const sid = String(sessionId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80) || 'default';\n    const dir = path.join(os.tmpdir(), 'claude-rtl-hebrew-hook');\n    const file = path.join(dir, sid + '.count');\n    let n = 0;\n    try { n = parseInt(fs.readFileSync(file, 'ascii').trim(), 10) || 0; } catch (_) { n = 0; }\n    n++;\n    try {\n        fs.mkdirSync(dir, { recursive: true });\n        fs.writeFileSync(file, String(n), 'ascii');\n    } catch (_) { }\n    return n;\n}\n\nfunction firstLine(text, max) {\n    return text.trim().split(/\\r?\\n/)[0].slice(0, max);\n}\n\nfunction asciiJson(value) {\n    return JSON.stringify(value).replace(/[\\u007f-\\uffff]/g, c => '\\\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));\n}\n\n// Returns the hook's JSON output for this input, or null for none.\nfunction respond(mode, data) {\n    if (mode === 'prompt' || mode === 'session') {\n        let msg = REMINDER;\n        if (mode === 'prompt' && isEnglish(data.prompt)) msg += ' ' + ENGLISH_PROMPT_NOTE;\n        else if (mode === 'session' && data.source === 'compact') msg += ' ' + COMPACT_NOTE;\n        const hookEventName = mode === 'prompt' ? 'UserPromptSubmit' : 'SessionStart';\n        return { hookSpecificOutput: { hookEventName, additionalContext: msg } };\n    }\n    if (mode === 'post') {\n        let last = null;\n        try { last = lastAssistantText(data.transcript_path); } catch (_) { last = null; }\n        let msg;\n        if (last && isEnglish(last)) {\n            msg = '\u05d0\u05d6\u05d4\u05e8\u05d4: \u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05d0\u05d7\u05e8\u05d5\u05e0\u05d4 \u05e9\u05db\u05ea\u05d1\u05ea \u05dc\u05de\u05e9\u05ea\u05de\u05e9 \u05d9\u05e6\u05d0\u05d4 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea (\"' + firstLine(last, 80) +\n                '\"). \u05de\u05e2\u05db\u05e9\u05d9\u05d5 \u05db\u05ea\u05d5\u05d1 \u05db\u05dc \u05d8\u05e7\u05e1\u05d8 \u05dc\u05de\u05e9\u05ea\u05de\u05e9 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d1\u05dc\u05d1\u05d3.';\n        } else if (bumpCounter(data.session_id) % REMIND_EVERY === 0) {\n            msg = POST_REMINDER;\n        } else {\n            return null;\n        }\n        return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: msg } };\n    }\n    // Stop: already blocked once in this turn -> let it end.\n    if (data.stop_hook_active) return null;\n    // Only the final answer: lines from mid-turn were already shown and are\n    // handled by the post mode.\n    let final = data.last_assistant_message;\n    if (!(typeof final === 'string' && final.trim())) {\n        try { final = lastAssistantText(data.transcript_path); } catch (_) { final = null; }\n    }\n    if (!final || !isEnglish(final)) return null;\n    return {\n        decision: 'block',\n        reason: '\u05d1\u05d3\u05d9\u05e7\u05ea \u05e9\u05e4\u05d4 \u05e0\u05db\u05e9\u05dc\u05d4: \u05d4\u05ea\u05e9\u05d5\u05d1\u05d4 \u05d4\u05e1\u05d5\u05e4\u05d9\u05ea \u05e9\u05db\u05ea\u05d1\u05ea \u05dc\u05de\u05e9\u05ea\u05de\u05e9 \u05d9\u05e6\u05d0\u05d4 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea (\"' + firstLine(final, 120) +\n            '\"). \u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05d3\u05d5\u05e8\u05e9 \u05e9\u05db\u05dc \u05d8\u05e7\u05e1\u05d8 \u05d2\u05dc\u05d5\u05d9 \u2014 \u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea \u05d5\u05ea\u05e9\u05d5\u05d1\u05d4 \u05e1\u05d5\u05e4\u05d9\u05ea \u2014 \u05d9\u05d4\u05d9\u05d4 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea. ' +\n            '\u05db\u05ea\u05d5\u05d1 \u05e2\u05db\u05e9\u05d9\u05d5 \u05d0\u05ea \u05d4\u05ea\u05e9\u05d5\u05d1\u05d4 \u05d4\u05e1\u05d5\u05e4\u05d9\u05ea \u05de\u05d7\u05d3\u05e9, \u05db\u05d5\u05dc\u05d4 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea (\u05e7\u05d5\u05d3, \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05e9\u05de\u05d5\u05ea \u05e7\u05d1\u05e6\u05d9\u05dd \u05d5\u05de\u05d6\u05d4\u05d9\u05dd \u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05db\u05de\u05d5 \u05e9\u05d4\u05dd), ' +\n            '\u05d1\u05dc\u05d9 \u05dc\u05d4\u05e8\u05d9\u05e5 \u05e9\u05d5\u05d1 \u05db\u05dc\u05d9\u05dd.'\n    };\n}\n\nmodule.exports = { respond, isEnglish, lastAssistantText };\n\nif (require.main === module) {\n    const mode = process.argv[2] || 'stop';\n    const chunks = [];\n    process.stdin.on('data', c => chunks.push(c));\n    process.stdin.on('error', () => {});\n    process.stdin.on('end', () => {\n        try {\n            const raw = Buffer.concat(chunks).toString('utf8').replace(/^\\ufeff/, '');\n            if (!raw.trim()) return;\n            const out = respond(mode, JSON.parse(raw) || {});\n            if (out) process.stdout.write(asciiJson(out));\n        } catch (_) { }\n    });\n}\n",
+ "hook": "'use strict';\n// claude-rtl-hebrew.cjs -- Claude Code hook that keeps the text Claude shows the\n// user in Hebrew or Arabic (installed by the Claude RTL patch, option F / -ClaudeCodeHebrew).\n// Runs on the node.exe the patch itself uses; starts in a few hundredths of a\n// second, so it can run after every tool call.\n//\n// One script for four hook events; the first argument says which, the second\n// the language ('he', the default, or 'ar'):\n//   session  SessionStart      the Hebrew reminder (after a compaction, also a note\n//                              that the summary being English changes nothing)\n//   prompt   UserPromptSubmit  the reminder (plus a note when the message itself is\n//                              mostly English: a pasted text or another session's brief)\n//   post     PostToolUse       a warning quoting the last line Claude wrote if it was\n//                              English, otherwise a short reminder every 4th tool call\n//   stop     Stop              blocks a final answer written mostly in English and\n//                              asks for it again in Hebrew (once per turn, never a loop)\n//\n// Writes ASCII-only JSON, so no console code page can garble the Hebrew. Never\n// fails loudly: any error means no output and exit code 0.\n\nconst fs = require('fs');\nconst os = require('os');\nconst path = require('path');\n\nconst MIN_LATIN = 25;          // fewer Latin letters than this = not worth checking\nconst MAX_LATIN_SHARE = 0.5;   // Latin share of all letters above which the text counts as English\nconst REMIND_EVERY = 4;        // post: the routine reminder goes out on every Nth tool call\nconst TAIL_BYTES = 400000;\n\n// The texts per language; the second argument picks one ('he' when missing).\nconst TEXTS = {\n    he: {\n        reminder: '\u05d7\u05d5\u05d1\u05d4 \u05dc\u05db\u05ea\u05d5\u05d1 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d0\u05ea \u05db\u05dc \u05d4\u05d8\u05e7\u05e1\u05d8 \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e8\u05d5\u05d0\u05d4: \u05d4\u05ea\u05e9\u05d5\u05d1\u05d5\u05ea, \u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea \u05d4\u05e7\u05e6\u05e8\u05d5\u05ea \u05d1\u05d9\u05df \u05d4\u05db\u05dc\u05d9\u05dd, ' +\n            '\u05ea\u05d9\u05d0\u05d5\u05e8\u05d9 \u05d4\u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05e9\u05de\u05d5\u05ea \u05e9\u05dc\u05d1\u05d9 \u05d4\u05de\u05e9\u05d9\u05de\u05d4, \u05ea\u05d9\u05d1\u05ea \u05d4\u05e1\u05d9\u05db\u05d5\u05dd \u05d5\u05d4\u05ea\u05e9\u05d5\u05d1\u05d4 \u05d4\u05e1\u05d5\u05e4\u05d9\u05ea \u2014 \u05de\u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4 \u05d5\u05e2\u05d3 \u05d4\u05d0\u05d7\u05e8\u05d5\u05e0\u05d4, ' +\n            '\u05d2\u05dd \u05db\u05e9\u05d4\u05e4\u05dc\u05d8 \u05e9\u05dc \u05d4\u05db\u05dc\u05d9\u05dd \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea. \u05e7\u05d5\u05d3, \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05d4\u05d5\u05d3\u05e2\u05d5\u05ea commit, \u05e9\u05de\u05d5\u05ea \u05e7\u05d1\u05e6\u05d9\u05dd \u05d5\u05de\u05d6\u05d4\u05d9\u05dd \u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05d1\u05e9\u05e4\u05ea \u05d4\u05de\u05e7\u05d5\u05e8.',\n        // A conversation that opens in English tends to stay English, reminders or not.\n        englishPrompt: '\u05e9\u05d9\u05dd \u05dc\u05d1: \u05d4\u05d4\u05d5\u05d3\u05e2\u05d4 \u05d4\u05d6\u05d5 \u05db\u05ea\u05d5\u05d1\u05d4 \u05d1\u05e8\u05d5\u05d1\u05d4 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05db\u05e0\u05e8\u05d0\u05d4 \u05d4\u05e0\u05d7\u05d9\u05d4 \u05e9\u05db\u05ea\u05d1 \u05e1\u05e9\u05df \u05d0\u05d7\u05e8 \u05d0\u05d5 \u05d8\u05e7\u05e1\u05d8 \u05de\u05d5\u05d3\u05d1\u05e7. ' +\n            '\u05d6\u05d5 \u05dc\u05d0 \u05e1\u05d9\u05d1\u05d4 \u05dc\u05e2\u05e0\u05d5\u05ea \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea: \u05db\u05d1\u05e8 \u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4 \u05e9\u05ea\u05db\u05ea\u05d5\u05d1, \u05d5\u05db\u05dc \u05e9\u05d5\u05e8\u05d4 \u05d0\u05d7\u05e8\u05d9\u05d4, \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea.',\n        // The summary a compaction writes is English.\n        compact: '\u05d4\u05e1\u05d9\u05db\u05d5\u05dd \u05e9\u05dc \u05d4\u05e9\u05d9\u05d7\u05d4 \u05e2\u05d3 \u05db\u05d4 \u05db\u05ea\u05d5\u05d1 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05db\u05d9 \u05db\u05da \u05e0\u05d5\u05e6\u05e8 \u05d1\u05d3\u05d7\u05d9\u05e1\u05d4. \u05d4\u05d5\u05d0 \u05dc\u05d0 \u05de\u05e9\u05e0\u05d4 \u05d0\u05ea \u05e9\u05e4\u05ea \u05d4\u05ea\u05e9\u05d5\u05d1\u05d5\u05ea: ' +\n            '\u05d4\u05de\u05e9\u05da \u05dc\u05db\u05ea\u05d5\u05d1 \u05dc\u05de\u05e9\u05ea\u05de\u05e9 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea.',\n        post: '\u05ea\u05d6\u05db\u05d5\u05e8\u05ea: \u05db\u05dc \u05d8\u05e7\u05e1\u05d8 \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e8\u05d5\u05d0\u05d4 (\u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea, \u05ea\u05d9\u05d0\u05d5\u05e8\u05d9 \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05ea\u05e9\u05d5\u05d1\u05d4 \u05e1\u05d5\u05e4\u05d9\u05ea) \u2014 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea.',\n        postWarn: (line) => '\u05d0\u05d6\u05d4\u05e8\u05d4: \u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05d0\u05d7\u05e8\u05d5\u05e0\u05d4 \u05e9\u05db\u05ea\u05d1\u05ea \u05dc\u05de\u05e9\u05ea\u05de\u05e9 \u05d9\u05e6\u05d0\u05d4 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea (\"' + line +\n            '\"). \u05de\u05e2\u05db\u05e9\u05d9\u05d5 \u05db\u05ea\u05d5\u05d1 \u05db\u05dc \u05d8\u05e7\u05e1\u05d8 \u05dc\u05de\u05e9\u05ea\u05de\u05e9 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d1\u05dc\u05d1\u05d3.',\n        stop: (line) => '\u05d1\u05d3\u05d9\u05e7\u05ea \u05e9\u05e4\u05d4 \u05e0\u05db\u05e9\u05dc\u05d4: \u05d4\u05ea\u05e9\u05d5\u05d1\u05d4 \u05d4\u05e1\u05d5\u05e4\u05d9\u05ea \u05e9\u05db\u05ea\u05d1\u05ea \u05dc\u05de\u05e9\u05ea\u05de\u05e9 \u05d9\u05e6\u05d0\u05d4 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea (\"' + line +\n            '\"). \u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05d3\u05d5\u05e8\u05e9 \u05e9\u05db\u05dc \u05d8\u05e7\u05e1\u05d8 \u05d2\u05dc\u05d5\u05d9 \u2014 \u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea \u05d5\u05ea\u05e9\u05d5\u05d1\u05d4 \u05e1\u05d5\u05e4\u05d9\u05ea \u2014 \u05d9\u05d4\u05d9\u05d4 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea. ' +\n            '\u05db\u05ea\u05d5\u05d1 \u05e2\u05db\u05e9\u05d9\u05d5 \u05d0\u05ea \u05d4\u05ea\u05e9\u05d5\u05d1\u05d4 \u05d4\u05e1\u05d5\u05e4\u05d9\u05ea \u05de\u05d7\u05d3\u05e9, \u05db\u05d5\u05dc\u05d4 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea (\u05e7\u05d5\u05d3, \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05e9\u05de\u05d5\u05ea \u05e7\u05d1\u05e6\u05d9\u05dd \u05d5\u05de\u05d6\u05d4\u05d9\u05dd \u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05db\u05de\u05d5 \u05e9\u05d4\u05dd), ' +\n            '\u05d1\u05dc\u05d9 \u05dc\u05d4\u05e8\u05d9\u05e5 \u05e9\u05d5\u05d1 \u05db\u05dc\u05d9\u05dd.'\n    },\n    ar: {\n        reminder: '\u064a\u062c\u0628 \u0623\u0646 \u062a\u0643\u062a\u0628 \u0628\u0627\u0644\u0644\u063a\u0629 \u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0643\u0644 \u0646\u0635 \u064a\u0631\u0627\u0647 \u0627\u0644\u0645\u0633\u062a\u062e\u062f\u0645: \u0627\u0644\u0625\u062c\u0627\u0628\u0627\u062a\u060c \u0648\u0623\u0633\u0637\u0631 \u0627\u0644\u062a\u0642\u062f\u0645 \u0627\u0644\u0642\u0635\u064a\u0631\u0629 \u0628\u064a\u0646 \u0627\u0644\u0623\u062f\u0648\u0627\u062a\u060c ' +\n            '\u0648\u0623\u0648\u0635\u0627\u0641 \u0627\u0644\u0623\u0648\u0627\u0645\u0631\u060c \u0648\u0623\u0633\u0645\u0627\u0621 \u062e\u0637\u0648\u0627\u062a \u0627\u0644\u0645\u0647\u0645\u0629\u060c \u0648\u0645\u0631\u0628\u0639 \u0627\u0644\u0645\u0644\u062e\u0635\u060c \u0648\u0627\u0644\u0625\u062c\u0627\u0628\u0629 \u0627\u0644\u0646\u0647\u0627\u0626\u064a\u0629 \u2014 \u0645\u0646 \u0627\u0644\u0633\u0637\u0631 \u0627\u0644\u0623\u0648\u0644 \u062d\u062a\u0649 \u0627\u0644\u0623\u062e\u064a\u0631\u060c ' +\n            '\u062d\u062a\u0649 \u0639\u0646\u062f\u0645\u0627 \u062a\u0643\u0648\u0646 \u0645\u062e\u0631\u062c\u0627\u062a \u0627\u0644\u0623\u062f\u0648\u0627\u062a \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629. \u062a\u0628\u0642\u0649 \u0627\u0644\u0634\u064a\u0641\u0631\u0629 \u0648\u0627\u0644\u0623\u0648\u0627\u0645\u0631 \u0648\u0631\u0633\u0627\u0626\u0644 commit \u0648\u0623\u0633\u0645\u0627\u0621 \u0627\u0644\u0645\u0644\u0641\u0627\u062a \u0648\u0627\u0644\u0645\u0639\u0631\u0651\u0641\u0627\u062a \u0628\u0644\u063a\u062a\u0647\u0627 \u0627\u0644\u0623\u0635\u0644\u064a\u0629.',\n        englishPrompt: '\u0627\u0646\u062a\u0628\u0647: \u0647\u0630\u0647 \u0627\u0644\u0631\u0633\u0627\u0644\u0629 \u0645\u0643\u062a\u0648\u0628\u0629 \u0641\u064a \u0645\u0639\u0638\u0645\u0647\u0627 \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629\u060c \u0648\u063a\u0627\u0644\u0628\u064b\u0627 \u0647\u064a \u062a\u0639\u0644\u064a\u0645\u0627\u062a \u0643\u062a\u0628\u062a\u0647\u0627 \u062c\u0644\u0633\u0629 \u0623\u062e\u0631\u0649 \u0623\u0648 \u0646\u0635 \u0645\u0644\u0635\u0642. ' +\n            '\u0647\u0630\u0627 \u0644\u064a\u0633 \u0633\u0628\u0628\u064b\u0627 \u0644\u0644\u0631\u062f \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629: \u0645\u0646 \u0623\u0648\u0644 \u0633\u0637\u0631 \u062a\u0643\u062a\u0628\u0647 \u0648\u0643\u0644 \u0633\u0637\u0631 \u0628\u0639\u062f\u0647\u060c \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629.',\n        compact: '\u0645\u0644\u062e\u0635 \u0627\u0644\u0645\u062d\u0627\u062f\u062b\u0629 \u062d\u062a\u0649 \u0627\u0644\u0622\u0646 \u0645\u0643\u062a\u0648\u0628 \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 \u0644\u0623\u0646\u0647 \u0623\u064f\u0646\u0634\u0626 \u0647\u0643\u0630\u0627 \u0639\u0646\u062f \u0627\u0644\u0636\u063a\u0637. \u0647\u0630\u0627 \u0644\u0627 \u064a\u063a\u064a\u0651\u0631 \u0644\u063a\u0629 \u0627\u0644\u0625\u062c\u0627\u0628\u0627\u062a: ' +\n            '\u062a\u0627\u0628\u0639 \u0627\u0644\u0643\u062a\u0627\u0628\u0629 \u0644\u0644\u0645\u0633\u062a\u062e\u062f\u0645 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629.',\n        post: '\u062a\u0630\u0643\u064a\u0631: \u0643\u0644 \u0646\u0635 \u064a\u0631\u0627\u0647 \u0627\u0644\u0645\u0633\u062a\u062e\u062f\u0645 (\u0623\u0633\u0637\u0631 \u0627\u0644\u062a\u0642\u062f\u0645\u060c \u0623\u0648\u0635\u0627\u0641 \u0627\u0644\u0623\u0648\u0627\u0645\u0631\u060c \u0627\u0644\u0625\u062c\u0627\u0628\u0629 \u0627\u0644\u0646\u0647\u0627\u0626\u064a\u0629) \u2014 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629.',\n        postWarn: (line) => '\u062a\u062d\u0630\u064a\u0631: \u0622\u062e\u0631 \u0633\u0637\u0631 \u0643\u062a\u0628\u062a\u0647 \u0644\u0644\u0645\u0633\u062a\u062e\u062f\u0645 \u062e\u0631\u062c \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 (\"' + line +\n            '\"). \u0645\u0646 \u0627\u0644\u0622\u0646 \u0627\u0643\u062a\u0628 \u0643\u0644 \u0646\u0635 \u0644\u0644\u0645\u0633\u062a\u062e\u062f\u0645 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0641\u0642\u0637.',\n        stop: (line) => '\u0641\u0634\u0644 \u0641\u062d\u0635 \u0627\u0644\u0644\u063a\u0629: \u0627\u0644\u0625\u062c\u0627\u0628\u0629 \u0627\u0644\u0646\u0647\u0627\u0626\u064a\u0629 \u0627\u0644\u062a\u064a \u0643\u062a\u0628\u062a\u0647\u0627 \u0644\u0644\u0645\u0633\u062a\u062e\u062f\u0645 \u062e\u0631\u062c\u062a \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 (\"' + line +\n            '\"). \u064a\u0637\u0644\u0628 \u0627\u0644\u0645\u0633\u062a\u062e\u062f\u0645 \u0623\u0646 \u064a\u0643\u0648\u0646 \u0643\u0644 \u0646\u0635 \u0638\u0627\u0647\u0631 \u2014 \u0623\u0633\u0637\u0631 \u0627\u0644\u062a\u0642\u062f\u0645 \u0648\u0627\u0644\u0625\u062c\u0627\u0628\u0629 \u0627\u0644\u0646\u0647\u0627\u0626\u064a\u0629 \u2014 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629. ' +\n            '\u0623\u0639\u062f \u0643\u062a\u0627\u0628\u0629 \u0627\u0644\u0625\u062c\u0627\u0628\u0629 \u0627\u0644\u0646\u0647\u0627\u0626\u064a\u0629 \u0627\u0644\u0622\u0646 \u0643\u0644\u0647\u0627 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629 (\u062a\u0628\u0642\u0649 \u0627\u0644\u0634\u064a\u0641\u0631\u0629 \u0648\u0627\u0644\u0623\u0648\u0627\u0645\u0631 \u0648\u0623\u0633\u0645\u0627\u0621 \u0627\u0644\u0645\u0644\u0641\u0627\u062a \u0648\u0627\u0644\u0645\u0639\u0631\u0651\u0641\u0627\u062a \u0643\u0645\u0627 \u0647\u064a)\u060c ' +\n            '\u062f\u0648\u0646 \u062a\u0634\u063a\u064a\u0644 \u0627\u0644\u0623\u062f\u0648\u0627\u062a \u0645\u0631\u0629 \u0623\u062e\u0631\u0649.'\n    }\n};\n\nfunction textsFor(lang) {\n    return Object.prototype.hasOwnProperty.call(TEXTS, lang) ? TEXTS[lang] : TEXTS.he;\n}\n\nfunction clean(text) {\n    return text\n        .replace(/```[\\s\\S]*?```/g, ' ')          // code blocks\n        .replace(/`[^`]*`/g, ' ')                  // inline code\n        .replace(/\\]\\([^)]*\\)/g, ']')              // link targets\n        .replace(/https?:\\/\\/\\S+/g, ' ')           // URLs\n        .replace(/\\S*[\\/\\\\._:=#@$<>{}]\\S*/g, ' ')  // paths, files, identifiers\n        .replace(/\\b[A-Z0-9_]{2,}\\b/g, ' ');       // ALLCAPS / acronyms\n}\n\nfunction isEnglish(text) {\n    if (typeof text !== 'string' || !text) return false;\n    const t = clean(text);\n    // Hebrew and Arabic letters (Arabic, its supplement and presentation forms).\n    const own = (t.match(/[\\u0590-\\u05ff\\u0600-\\u06ff\\u0750-\\u077f\\ufb50-\\ufdff\\ufe70-\\ufeff]/g) || []).length;\n    const lat = (t.match(/[A-Za-z]/g) || []).length;\n    return lat >= MIN_LATIN && lat / Math.max(1, own + lat) > MAX_LATIN_SHARE;\n}\n\nfunction isRealUserMessage(content) {\n    if (typeof content === 'string') return true;\n    return Array.isArray(content) && content.some(b => b && b.type === 'text');\n}\n\n// The last text Claude wrote in the current turn, read from the end of the\n// transcript only (fast on huge transcripts), walking backwards until the\n// user's last real message.\nfunction lastAssistantText(file) {\n    if (typeof file !== 'string' || !file) return null;\n    let fd;\n    try { fd = fs.openSync(file, 'r'); } catch (_) { return null; }\n    let data, cut;\n    try {\n        const size = fs.fstatSync(fd).size;\n        const start = Math.max(0, size - TAIL_BYTES);\n        const buf = Buffer.alloc(size - start);\n        let read = 0;\n        while (read < buf.length) {\n            const n = fs.readSync(fd, buf, read, buf.length - read, start + read);\n            if (n <= 0) break;\n            read += n;\n        }\n        data = buf.subarray(0, read).toString('utf8');\n        cut = start > 0;\n    } finally { fs.closeSync(fd); }\n    const lines = data.split('\\n');\n    const first = cut ? 1 : 0;   // a cut first line is not JSON\n    for (let i = lines.length - 1; i >= first; i--) {\n        const line = lines[i];\n        if (!/\"type\"\\s*:\\s*\"(user|assistant)\"/.test(line)) continue;\n        let row;\n        try { row = JSON.parse(line); } catch (_) { continue; }\n        const content = row && row.message && row.message.content;\n        if (row.type === 'user') {\n            if (isRealUserMessage(content)) return null;\n        } else if (row.type === 'assistant' && Array.isArray(content)) {\n            const texts = content.filter(b => b && b.type === 'text' && typeof b.text === 'string' && b.text.trim());\n            if (texts.length) return texts[texts.length - 1].text;\n        }\n    }\n    return null;\n}\n\n// Tool calls per session, in a small file under %TEMP%. Returns the new count.\nfunction bumpCounter(sessionId) {\n    const sid = String(sessionId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80) || 'default';\n    const dir = path.join(os.tmpdir(), 'claude-rtl-hebrew-hook');\n    const file = path.join(dir, sid + '.count');\n    let n = 0;\n    try { n = parseInt(fs.readFileSync(file, 'ascii').trim(), 10) || 0; } catch (_) { n = 0; }\n    n++;\n    try {\n        fs.mkdirSync(dir, { recursive: true });\n        fs.writeFileSync(file, String(n), 'ascii');\n    } catch (_) { }\n    return n;\n}\n\nfunction firstLine(text, max) {\n    return text.trim().split(/\\r?\\n/)[0].slice(0, max);\n}\n\nfunction asciiJson(value) {\n    return JSON.stringify(value).replace(/[\\u007f-\\uffff]/g, c => '\\\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));\n}\n\n// Returns the hook's JSON output for this input, or null for none.\nfunction respond(mode, data, lang) {\n    const T = textsFor(lang);\n    if (mode === 'prompt' || mode === 'session') {\n        let msg = T.reminder;\n        if (mode === 'prompt' && isEnglish(data.prompt)) msg += ' ' + T.englishPrompt;\n        else if (mode === 'session' && data.source === 'compact') msg += ' ' + T.compact;\n        const hookEventName = mode === 'prompt' ? 'UserPromptSubmit' : 'SessionStart';\n        return { hookSpecificOutput: { hookEventName, additionalContext: msg } };\n    }\n    if (mode === 'post') {\n        let last = null;\n        try { last = lastAssistantText(data.transcript_path); } catch (_) { last = null; }\n        let msg;\n        if (last && isEnglish(last)) {\n            msg = T.postWarn(firstLine(last, 80));\n        } else if (bumpCounter(data.session_id) % REMIND_EVERY === 0) {\n            msg = T.post;\n        } else {\n            return null;\n        }\n        return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: msg } };\n    }\n    // Stop: already blocked once in this turn -> let it end.\n    if (data.stop_hook_active) return null;\n    // Only the final answer: lines from mid-turn were already shown and are\n    // handled by the post mode.\n    let final = data.last_assistant_message;\n    if (!(typeof final === 'string' && final.trim())) {\n        try { final = lastAssistantText(data.transcript_path); } catch (_) { final = null; }\n    }\n    if (!final || !isEnglish(final)) return null;\n    return { decision: 'block', reason: T.stop(firstLine(final, 120)) };\n}\n\nmodule.exports = { respond, isEnglish, lastAssistantText };\n\nif (require.main === module) {\n    const mode = process.argv[2] || 'stop';\n    const chunks = [];\n    process.stdin.on('data', c => chunks.push(c));\n    process.stdin.on('error', () => {});\n    process.stdin.on('end', () => {\n        try {\n            const raw = Buffer.concat(chunks).toString('utf8').replace(/^\\ufeff/, '');\n            if (!raw.trim()) return;\n            const out = respond(mode, JSON.parse(raw) || {}, process.argv[3]);\n            if (out) process.stdout.write(asciiJson(out));\n        } catch (_) { }\n    });\n}\n",
  "outputStyle": "---\nname: hebrew\ndescription: \u05db\u05dc \u05d4\u05d8\u05e7\u05e1\u05d8 \u05dc\u05de\u05e9\u05ea\u05de\u05e9 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea, \u05db\u05d5\u05dc\u05dc \u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea \u05d5\u05ea\u05d9\u05d0\u05d5\u05e8\u05d9 \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea\nkeep-coding-instructions: true\n---\n\n# \u05e9\u05e4\u05d4: \u05e2\u05d1\u05e8\u05d9\u05ea \u05d1\u05dc\u05d1\u05d3\n\n\u05db\u05dc \u05d4\u05d8\u05e7\u05e1\u05d8 \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e8\u05d5\u05d0\u05d4 \u05e0\u05db\u05ea\u05d1 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea, \u05de\u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4 \u05e9\u05dc \u05d4\u05ea\u05d5\u05e8 \u05d5\u05e2\u05d3 \u05d4\u05d0\u05d7\u05e8\u05d5\u05e0\u05d4:\n- \u05d4\u05ea\u05e9\u05d5\u05d1\u05d5\u05ea \u05d5\u05d4\u05ea\u05e9\u05d5\u05d1\u05d4 \u05d4\u05e1\u05d5\u05e4\u05d9\u05ea \u05d1\u05e1\u05d5\u05e3 \u05db\u05dc \u05ea\u05d5\u05e8.\n- \u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea \u05d4\u05e7\u05e6\u05e8\u05d5\u05ea \u05e9\u05e0\u05db\u05ea\u05d1\u05d5\u05ea \u05d1\u05d9\u05df \u05e7\u05e8\u05d9\u05d0\u05d5\u05ea \u05dc\u05db\u05dc\u05d9\u05dd \u2014 \u05d2\u05dd \u05d0\u05d7\u05e8\u05d9 \u05e4\u05dc\u05d8 \u05d0\u05e8\u05d5\u05da \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea \u05de\u05db\u05dc\u05d9, \u05de\u05e7\u05d5\u05d1\u05e5 \u05d0\u05d5 \u05de\u05d3\u05e3 \u05d0\u05d9\u05e0\u05d8\u05e8\u05e0\u05d8.\n- \u05d4\u05ea\u05d9\u05d0\u05d5\u05e8 \u05d4\u05e7\u05e6\u05e8 \u05e9\u05dc \u05db\u05dc \u05e4\u05e7\u05d5\u05d3\u05d4, \u05e9\u05de\u05d5\u05ea \u05e9\u05dc\u05d1\u05d9 \u05d4\u05de\u05e9\u05d9\u05de\u05d4, \u05ea\u05d9\u05d1\u05ea \u05d4\u05e1\u05d9\u05db\u05d5\u05dd, \u05d4\u05e9\u05d0\u05dc\u05d5\u05ea \u05d5\u05d4\u05db\u05e4\u05ea\u05d5\u05e8\u05d9\u05dd.\n\n\u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05d1\u05e9\u05e4\u05ea \u05d4\u05de\u05e7\u05d5\u05e8: \u05e7\u05d5\u05d3, \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05d4\u05d5\u05d3\u05e2\u05d5\u05ea commit, \u05e9\u05de\u05d5\u05ea \u05e7\u05d1\u05e6\u05d9\u05dd, \u05e0\u05ea\u05d9\u05d1\u05d9\u05dd \u05d5\u05de\u05d6\u05d4\u05d9\u05dd \u05d8\u05db\u05e0\u05d9\u05d9\u05dd.\n\n\u05dc\u05e4\u05e0\u05d9 \u05db\u05dc \u05e9\u05d5\u05e8\u05d4 \u05e9\u05d0\u05ea\u05d4 \u05db\u05d5\u05ea\u05d1 \u05dc\u05de\u05e9\u05ea\u05de\u05e9, \u05d1\u05d3\u05d5\u05e7 \u05e9\u05d4\u05d9\u05d0 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea. \u05e4\u05dc\u05d8 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea \u05de\u05d4\u05db\u05dc\u05d9\u05dd \u05d4\u05d5\u05d0 \u05dc\u05d0 \u05e1\u05d9\u05d1\u05d4 \u05dc\u05e2\u05d1\u05d5\u05e8 \u05dc\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea.\n",
- "claudeMd": "# \u05e9\u05e4\u05d4\n\n\u05db\u05ea\u05d5\u05d1 \u05ea\u05de\u05d9\u05d3 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d0\u05ea \u05db\u05dc \u05de\u05d4 \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e8\u05d5\u05d0\u05d4:\n- \u05d4\u05ea\u05e9\u05d5\u05d1\u05d5\u05ea, \u05db\u05d5\u05dc\u05dc \u05d4\u05ea\u05e9\u05d5\u05d1\u05d4 \u05d4\u05e1\u05d5\u05e4\u05d9\u05ea \u05d1\u05e1\u05d5\u05e3 \u05db\u05dc \u05ea\u05d5\u05e8.\n- \u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea \u05d4\u05e7\u05e6\u05e8\u05d5\u05ea \u05e9\u05e0\u05db\u05ea\u05d1\u05d5\u05ea \u05d1\u05d9\u05df \u05e7\u05e8\u05d9\u05d0\u05d5\u05ea \u05dc\u05db\u05dc\u05d9\u05dd, \u05d1\u05d0\u05de\u05e6\u05e2 \u05d4\u05de\u05e9\u05d9\u05de\u05d4. \u05db\u05d0\u05df \u05d4\u05d2\u05dc\u05d9\u05e9\u05d4 \u05dc\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea\n  \u05d4\u05db\u05d9 \u05e0\u05e4\u05d5\u05e6\u05d4: \u05d4\u05df \u05e0\u05db\u05ea\u05d1\u05d5\u05ea \u05de\u05d9\u05d3 \u05d0\u05d7\u05e8\u05d9 \u05e4\u05dc\u05d8 \u05e9\u05dc \u05db\u05dc\u05d9\u05dd, \u05e7\u05d1\u05e6\u05d9\u05dd \u05d0\u05d5 \u05d3\u05e4\u05d9 \u05d0\u05d9\u05e0\u05d8\u05e8\u05e0\u05d8 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea. \u05e4\u05dc\u05d8 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea\n  \u05d4\u05d5\u05d0 \u05dc\u05d0 \u05e1\u05d9\u05d1\u05d4 \u05dc\u05db\u05ea\u05d5\u05d1 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea. \u05dc\u05e4\u05e0\u05d9 \u05db\u05dc \u05e9\u05d5\u05e8\u05d4 \u05db\u05d6\u05d5, \u05d5\u05d3\u05d0 \u05e9\u05d4\u05d9\u05d0 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea.\n- \u05e9\u05de\u05d5\u05ea \u05d4\u05e9\u05dc\u05d1\u05d9\u05dd \u05d1\u05e8\u05e9\u05d9\u05de\u05ea \u05d4\u05de\u05e9\u05d9\u05de\u05d5\u05ea.\n- \u05d4\u05ea\u05d9\u05d0\u05d5\u05e8 \u05d4\u05e7\u05e6\u05e8 \u05e9\u05de\u05d5\u05e6\u05d2 \u05dc\u05db\u05dc \u05e4\u05e7\u05d5\u05d3\u05d4 (\u05d4\u05e9\u05d3\u05d4 description).\n- \u05ea\u05d9\u05d1\u05ea \u05d4\u05e1\u05d9\u05db\u05d5\u05dd \u05d1\u05e1\u05d5\u05e3 \u05d4\u05ea\u05d5\u05e8: \u05d4\u05e1\u05d9\u05db\u05d5\u05dd, \u05d4\u05e9\u05d0\u05dc\u05d4 \u05d5\u05ea\u05d5\u05d5\u05d9\u05d5\u05ea \u05d4\u05db\u05e4\u05ea\u05d5\u05e8\u05d9\u05dd.\n- \u05db\u05dc \u05e9\u05d0\u05dc\u05d4 \u05d0\u05d5 \u05d7\u05dc\u05d5\u05df \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e2\u05d5\u05e0\u05d4 \u05e2\u05dc\u05d9\u05d5 \u05d1\u05dc\u05d7\u05d9\u05e6\u05d4 \u05e2\u05dc \u05d0\u05e4\u05e9\u05e8\u05d5\u05ea.\n\n\u05d6\u05d4 \u05ea\u05e7\u05e3 \u05dc\u05db\u05dc \u05d0\u05d5\u05e8\u05da \u05d4\u05e1\u05e9\u05df, \u05de\u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4 \u05e9\u05dc \u05db\u05dc \u05ea\u05d5\u05e8 \u05d5\u05e2\u05d3 \u05d4\u05d0\u05d7\u05e8\u05d5\u05e0\u05d4, \u05d2\u05dd \u05d1\u05e1\u05e9\u05e0\u05d9\u05dd \u05d0\u05e8\u05d5\u05db\u05d9\u05dd, \u05d0\u05d7\u05e8\u05d9\n\u05d3\u05d7\u05d9\u05e1\u05ea \u05d4\u05e7\u05e9\u05e8 \u05d5\u05d0\u05d7\u05e8\u05d9 \u05d7\u05d9\u05d3\u05d5\u05e9 \u05e1\u05e9\u05df \u05e9\u05e0\u05e7\u05d8\u05e2. \u05e7\u05d5\u05d3, \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05d4\u05d5\u05d3\u05e2\u05d5\u05ea commit, \u05e9\u05de\u05d5\u05ea \u05e7\u05d1\u05e6\u05d9\u05dd \u05d5\u05de\u05d6\u05d4\u05d9\u05dd \u05d8\u05db\u05e0\u05d9\u05d9\u05dd\n\u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05d1\u05e9\u05e4\u05ea \u05d4\u05de\u05e7\u05d5\u05e8.\n\n## \u05d4\u05e0\u05d7\u05d9\u05d5\u05ea \u05dc\u05e1\u05e9\u05e0\u05d9\u05dd \u05d7\u05d3\u05e9\u05d9\u05dd\n\n\u05db\u05e9\u05d0\u05ea\u05d4 \u05e4\u05d5\u05ea\u05d7 \u05e1\u05e9\u05df \u05d7\u05d3\u05e9 (start_session, hand_off_to_session) \u05d0\u05d5 \u05de\u05e2\u05d1\u05d9\u05e8 \u05de\u05e9\u05d9\u05de\u05d4 \u05dc\u05e1\u05e9\u05df \u05d0\u05d7\u05e8\n(SendMessage), \u05e4\u05ea\u05d7 \u05d0\u05ea \u05d4\u05d4\u05e0\u05d7\u05d9\u05d4 \u05d1\u05e9\u05d5\u05e8\u05d4 \u05d4\u05d6\u05d5, \u05dc\u05e4\u05e0\u05d9 \u05db\u05dc \u05d3\u05d1\u05e8 \u05d0\u05d7\u05e8:\n\n\u05db\u05ea\u05d5\u05d1 \u05db\u05dc \u05d8\u05e7\u05e1\u05d8 \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e8\u05d5\u05d0\u05d4 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea: \u05ea\u05e9\u05d5\u05d1\u05d5\u05ea, \u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea, \u05ea\u05d9\u05d0\u05d5\u05e8\u05d9 \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea \u05d5\u05e1\u05d9\u05db\u05d5\u05dd. \u05e7\u05d5\u05d3, \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea \u05d5\u05de\u05d6\u05d4\u05d9\u05dd \u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05d1\u05e9\u05e4\u05ea \u05d4\u05de\u05e7\u05d5\u05e8.\n\n\u05d4\u05d4\u05e0\u05d7\u05d9\u05d4 \u05d4\u05d9\u05d0 \u05d4\u05d4\u05d5\u05d3\u05e2\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4 \u05e9\u05d4\u05e1\u05e9\u05df \u05d4\u05d7\u05d3\u05e9 \u05e8\u05d5\u05d0\u05d4. \u05d0\u05dd \u05d4\u05d9\u05d0 \u05db\u05d5\u05dc\u05d4 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05d4\u05d5\u05d0 \u05db\u05d5\u05ea\u05d1 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea \u05db\u05d1\u05e8\n\u05de\u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4, \u05d5\u05de\u05de\u05e9\u05d9\u05da \u05db\u05da \u05d2\u05dd \u05de\u05d5\u05dc \u05ea\u05d6\u05db\u05d5\u05e8\u05d5\u05ea. \u05d0\u05ea \u05e9\u05d0\u05e8 \u05d4\u05d4\u05e0\u05d7\u05d9\u05d4 \u05de\u05d5\u05ea\u05e8 \u05dc\u05db\u05ea\u05d5\u05d1 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea.\n"
+ "claudeMd": "# \u05e9\u05e4\u05d4\n\n\u05db\u05ea\u05d5\u05d1 \u05ea\u05de\u05d9\u05d3 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea \u05d0\u05ea \u05db\u05dc \u05de\u05d4 \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e8\u05d5\u05d0\u05d4:\n- \u05d4\u05ea\u05e9\u05d5\u05d1\u05d5\u05ea, \u05db\u05d5\u05dc\u05dc \u05d4\u05ea\u05e9\u05d5\u05d1\u05d4 \u05d4\u05e1\u05d5\u05e4\u05d9\u05ea \u05d1\u05e1\u05d5\u05e3 \u05db\u05dc \u05ea\u05d5\u05e8.\n- \u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea \u05d4\u05e7\u05e6\u05e8\u05d5\u05ea \u05e9\u05e0\u05db\u05ea\u05d1\u05d5\u05ea \u05d1\u05d9\u05df \u05e7\u05e8\u05d9\u05d0\u05d5\u05ea \u05dc\u05db\u05dc\u05d9\u05dd, \u05d1\u05d0\u05de\u05e6\u05e2 \u05d4\u05de\u05e9\u05d9\u05de\u05d4. \u05db\u05d0\u05df \u05d4\u05d2\u05dc\u05d9\u05e9\u05d4 \u05dc\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea\n  \u05d4\u05db\u05d9 \u05e0\u05e4\u05d5\u05e6\u05d4: \u05d4\u05df \u05e0\u05db\u05ea\u05d1\u05d5\u05ea \u05de\u05d9\u05d3 \u05d0\u05d7\u05e8\u05d9 \u05e4\u05dc\u05d8 \u05e9\u05dc \u05db\u05dc\u05d9\u05dd, \u05e7\u05d1\u05e6\u05d9\u05dd \u05d0\u05d5 \u05d3\u05e4\u05d9 \u05d0\u05d9\u05e0\u05d8\u05e8\u05e0\u05d8 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea. \u05e4\u05dc\u05d8 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea\n  \u05d4\u05d5\u05d0 \u05dc\u05d0 \u05e1\u05d9\u05d1\u05d4 \u05dc\u05db\u05ea\u05d5\u05d1 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea. \u05dc\u05e4\u05e0\u05d9 \u05db\u05dc \u05e9\u05d5\u05e8\u05d4 \u05db\u05d6\u05d5, \u05d5\u05d3\u05d0 \u05e9\u05d4\u05d9\u05d0 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea.\n- \u05e9\u05de\u05d5\u05ea \u05d4\u05e9\u05dc\u05d1\u05d9\u05dd \u05d1\u05e8\u05e9\u05d9\u05de\u05ea \u05d4\u05de\u05e9\u05d9\u05de\u05d5\u05ea.\n- \u05d4\u05ea\u05d9\u05d0\u05d5\u05e8 \u05d4\u05e7\u05e6\u05e8 \u05e9\u05de\u05d5\u05e6\u05d2 \u05dc\u05db\u05dc \u05e4\u05e7\u05d5\u05d3\u05d4 (\u05d4\u05e9\u05d3\u05d4 description).\n- \u05ea\u05d9\u05d1\u05ea \u05d4\u05e1\u05d9\u05db\u05d5\u05dd \u05d1\u05e1\u05d5\u05e3 \u05d4\u05ea\u05d5\u05e8: \u05d4\u05e1\u05d9\u05db\u05d5\u05dd, \u05d4\u05e9\u05d0\u05dc\u05d4 \u05d5\u05ea\u05d5\u05d5\u05d9\u05d5\u05ea \u05d4\u05db\u05e4\u05ea\u05d5\u05e8\u05d9\u05dd.\n- \u05db\u05dc \u05e9\u05d0\u05dc\u05d4 \u05d0\u05d5 \u05d7\u05dc\u05d5\u05df \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e2\u05d5\u05e0\u05d4 \u05e2\u05dc\u05d9\u05d5 \u05d1\u05dc\u05d7\u05d9\u05e6\u05d4 \u05e2\u05dc \u05d0\u05e4\u05e9\u05e8\u05d5\u05ea.\n\n\u05d6\u05d4 \u05ea\u05e7\u05e3 \u05dc\u05db\u05dc \u05d0\u05d5\u05e8\u05da \u05d4\u05e1\u05e9\u05df, \u05de\u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4 \u05e9\u05dc \u05db\u05dc \u05ea\u05d5\u05e8 \u05d5\u05e2\u05d3 \u05d4\u05d0\u05d7\u05e8\u05d5\u05e0\u05d4, \u05d2\u05dd \u05d1\u05e1\u05e9\u05e0\u05d9\u05dd \u05d0\u05e8\u05d5\u05db\u05d9\u05dd, \u05d0\u05d7\u05e8\u05d9\n\u05d3\u05d7\u05d9\u05e1\u05ea \u05d4\u05e7\u05e9\u05e8 \u05d5\u05d0\u05d7\u05e8\u05d9 \u05d7\u05d9\u05d3\u05d5\u05e9 \u05e1\u05e9\u05df \u05e9\u05e0\u05e7\u05d8\u05e2. \u05e7\u05d5\u05d3, \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea, \u05d4\u05d5\u05d3\u05e2\u05d5\u05ea commit, \u05e9\u05de\u05d5\u05ea \u05e7\u05d1\u05e6\u05d9\u05dd \u05d5\u05de\u05d6\u05d4\u05d9\u05dd \u05d8\u05db\u05e0\u05d9\u05d9\u05dd\n\u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05d1\u05e9\u05e4\u05ea \u05d4\u05de\u05e7\u05d5\u05e8.\n\n## \u05d4\u05e0\u05d7\u05d9\u05d5\u05ea \u05dc\u05e1\u05e9\u05e0\u05d9\u05dd \u05d7\u05d3\u05e9\u05d9\u05dd\n\n\u05db\u05e9\u05d0\u05ea\u05d4 \u05e4\u05d5\u05ea\u05d7 \u05e1\u05e9\u05df \u05d7\u05d3\u05e9 (start_session, hand_off_to_session) \u05d0\u05d5 \u05de\u05e2\u05d1\u05d9\u05e8 \u05de\u05e9\u05d9\u05de\u05d4 \u05dc\u05e1\u05e9\u05df \u05d0\u05d7\u05e8\n(SendMessage), \u05e4\u05ea\u05d7 \u05d0\u05ea \u05d4\u05d4\u05e0\u05d7\u05d9\u05d4 \u05d1\u05e9\u05d5\u05e8\u05d4 \u05d4\u05d6\u05d5, \u05dc\u05e4\u05e0\u05d9 \u05db\u05dc \u05d3\u05d1\u05e8 \u05d0\u05d7\u05e8:\n\n\u05db\u05ea\u05d5\u05d1 \u05db\u05dc \u05d8\u05e7\u05e1\u05d8 \u05e9\u05d4\u05de\u05e9\u05ea\u05de\u05e9 \u05e8\u05d5\u05d0\u05d4 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea: \u05ea\u05e9\u05d5\u05d1\u05d5\u05ea, \u05e9\u05d5\u05e8\u05d5\u05ea \u05d4\u05ea\u05e7\u05d3\u05de\u05d5\u05ea, \u05ea\u05d9\u05d0\u05d5\u05e8\u05d9 \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea \u05d5\u05e1\u05d9\u05db\u05d5\u05dd. \u05e7\u05d5\u05d3, \u05e4\u05e7\u05d5\u05d3\u05d5\u05ea \u05d5\u05de\u05d6\u05d4\u05d9\u05dd \u05e0\u05e9\u05d0\u05e8\u05d9\u05dd \u05d1\u05e9\u05e4\u05ea \u05d4\u05de\u05e7\u05d5\u05e8.\n\n\u05d4\u05d4\u05e0\u05d7\u05d9\u05d4 \u05d4\u05d9\u05d0 \u05d4\u05d4\u05d5\u05d3\u05e2\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4 \u05e9\u05d4\u05e1\u05e9\u05df \u05d4\u05d7\u05d3\u05e9 \u05e8\u05d5\u05d0\u05d4. \u05d0\u05dd \u05d4\u05d9\u05d0 \u05db\u05d5\u05dc\u05d4 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea, \u05d4\u05d5\u05d0 \u05db\u05d5\u05ea\u05d1 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea \u05db\u05d1\u05e8\n\u05de\u05d4\u05e9\u05d5\u05e8\u05d4 \u05d4\u05e8\u05d0\u05e9\u05d5\u05e0\u05d4, \u05d5\u05de\u05de\u05e9\u05d9\u05da \u05db\u05da \u05d2\u05dd \u05de\u05d5\u05dc \u05ea\u05d6\u05db\u05d5\u05e8\u05d5\u05ea. \u05d0\u05ea \u05e9\u05d0\u05e8 \u05d4\u05d4\u05e0\u05d7\u05d9\u05d4 \u05de\u05d5\u05ea\u05e8 \u05dc\u05db\u05ea\u05d5\u05d1 \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea.\n",
+ "outputStyleAr": "---\nname: arabic\ndescription: \u0643\u0644 \u0627\u0644\u0646\u0635 \u0644\u0644\u0645\u0633\u062a\u062e\u062f\u0645 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629\u060c \u0628\u0645\u0627 \u0641\u064a \u0630\u0644\u0643 \u0623\u0633\u0637\u0631 \u0627\u0644\u062a\u0642\u062f\u0645 \u0648\u0623\u0648\u0635\u0627\u0641 \u0627\u0644\u0623\u0648\u0627\u0645\u0631\nkeep-coding-instructions: true\n---\n\n# \u0627\u0644\u0644\u063a\u0629: \u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0641\u0642\u0637\n\n\u0643\u0644 \u0646\u0635 \u064a\u0631\u0627\u0647 \u0627\u0644\u0645\u0633\u062a\u062e\u062f\u0645 \u064a\u064f\u0643\u062a\u0628 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629\u060c \u0645\u0646 \u0627\u0644\u0633\u0637\u0631 \u0627\u0644\u0623\u0648\u0644 \u0641\u064a \u0627\u0644\u062f\u0648\u0631 \u062d\u062a\u0649 \u0627\u0644\u0623\u062e\u064a\u0631:\n- \u0627\u0644\u0625\u062c\u0627\u0628\u0627\u062a \u0648\u0627\u0644\u0625\u062c\u0627\u0628\u0629 \u0627\u0644\u0646\u0647\u0627\u0626\u064a\u0629 \u0641\u064a \u0646\u0647\u0627\u064a\u0629 \u0643\u0644 \u062f\u0648\u0631.\n- \u0623\u0633\u0637\u0631 \u0627\u0644\u062a\u0642\u062f\u0645 \u0627\u0644\u0642\u0635\u064a\u0631\u0629 \u0627\u0644\u062a\u064a \u062a\u064f\u0643\u062a\u0628 \u0628\u064a\u0646 \u0627\u0633\u062a\u062f\u0639\u0627\u0621\u0627\u062a \u0627\u0644\u0623\u062f\u0648\u0627\u062a \u2014 \u062d\u062a\u0649 \u0628\u0639\u062f \u0645\u062e\u0631\u062c\u0627\u062a \u0637\u0648\u064a\u0644\u0629 \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 \u0645\u0646 \u0623\u062f\u0627\u0629 \u0623\u0648 \u0645\u0644\u0641 \u0623\u0648 \u0635\u0641\u062d\u0629 \u0648\u064a\u0628.\n- \u0627\u0644\u0648\u0635\u0641 \u0627\u0644\u0642\u0635\u064a\u0631 \u0644\u0643\u0644 \u0623\u0645\u0631\u060c \u0648\u0623\u0633\u0645\u0627\u0621 \u062e\u0637\u0648\u0627\u062a \u0627\u0644\u0645\u0647\u0645\u0629\u060c \u0648\u0645\u0631\u0628\u0639 \u0627\u0644\u0645\u0644\u062e\u0635\u060c \u0648\u0627\u0644\u0623\u0633\u0626\u0644\u0629 \u0648\u0627\u0644\u0623\u0632\u0631\u0627\u0631.\n\n\u062a\u0628\u0642\u0649 \u0628\u0644\u063a\u062a\u0647\u0627 \u0627\u0644\u0623\u0635\u0644\u064a\u0629: \u0627\u0644\u0634\u064a\u0641\u0631\u0629\u060c \u0648\u0627\u0644\u0623\u0648\u0627\u0645\u0631\u060c \u0648\u0631\u0633\u0627\u0626\u0644 commit\u060c \u0648\u0623\u0633\u0645\u0627\u0621 \u0627\u0644\u0645\u0644\u0641\u0627\u062a\u060c \u0648\u0627\u0644\u0645\u0633\u0627\u0631\u0627\u062a\u060c \u0648\u0627\u0644\u0645\u0639\u0631\u0651\u0641\u0627\u062a \u0627\u0644\u062a\u0642\u0646\u064a\u0629.\n\n\u0642\u0628\u0644 \u0643\u0644 \u0633\u0637\u0631 \u062a\u0643\u062a\u0628\u0647 \u0644\u0644\u0645\u0633\u062a\u062e\u062f\u0645\u060c \u062a\u062d\u0642\u0642 \u0645\u0646 \u0623\u0646\u0647 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629. \u0627\u0644\u0645\u062e\u0631\u062c\u0627\u062a \u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 \u0645\u0646 \u0627\u0644\u0623\u062f\u0648\u0627\u062a \u0644\u064a\u0633\u062a \u0633\u0628\u0628\u064b\u0627 \u0644\u0644\u0627\u0646\u062a\u0642\u0627\u0644 \u0625\u0644\u0649 \u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629.\n",
+ "claudeMdAr": "# \u0627\u0644\u0644\u063a\u0629\n\n\u0627\u0643\u062a\u0628 \u062f\u0627\u0626\u0645\u064b\u0627 \u0628\u0627\u0644\u0644\u063a\u0629 \u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0643\u0644 \u0645\u0627 \u064a\u0631\u0627\u0647 \u0627\u0644\u0645\u0633\u062a\u062e\u062f\u0645:\n- \u0627\u0644\u0625\u062c\u0627\u0628\u0627\u062a\u060c \u0628\u0645\u0627 \u0641\u064a\u0647\u0627 \u0627\u0644\u0625\u062c\u0627\u0628\u0629 \u0627\u0644\u0646\u0647\u0627\u0626\u064a\u0629 \u0641\u064a \u0646\u0647\u0627\u064a\u0629 \u0643\u0644 \u062f\u0648\u0631.\n- \u0623\u0633\u0637\u0631 \u0627\u0644\u062a\u0642\u062f\u0645 \u0627\u0644\u0642\u0635\u064a\u0631\u0629 \u0627\u0644\u062a\u064a \u062a\u064f\u0643\u062a\u0628 \u0628\u064a\u0646 \u0627\u0633\u062a\u062f\u0639\u0627\u0621\u0627\u062a \u0627\u0644\u0623\u062f\u0648\u0627\u062a \u0641\u064a \u0645\u0646\u062a\u0635\u0641 \u0627\u0644\u0645\u0647\u0645\u0629. \u0647\u0646\u0627 \u064a\u062d\u062f\u062b \u0627\u0644\u0627\u0646\u0632\u0644\u0627\u0642\n  \u0625\u0644\u0649 \u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 \u0623\u0643\u062b\u0631 \u0645\u0646 \u0623\u064a \u0645\u0643\u0627\u0646 \u0622\u062e\u0631: \u0641\u0647\u064a \u062a\u064f\u0643\u062a\u0628 \u0645\u0628\u0627\u0634\u0631\u0629 \u0628\u0639\u062f \u0645\u062e\u0631\u062c\u0627\u062a \u0623\u062f\u0648\u0627\u062a \u0623\u0648 \u0645\u0644\u0641\u0627\u062a \u0623\u0648 \u0635\u0641\u062d\u0627\u062a \u0648\u064a\u0628\n  \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629. \u0627\u0644\u0645\u062e\u0631\u062c\u0627\u062a \u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 \u0644\u064a\u0633\u062a \u0633\u0628\u0628\u064b\u0627 \u0644\u0644\u0643\u062a\u0627\u0628\u0629 \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629. \u0642\u0628\u0644 \u0643\u0644 \u0633\u0637\u0631 \u0643\u0647\u0630\u0627\u060c \u062a\u0623\u0643\u062f \u0623\u0646\u0647 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629.\n- \u0623\u0633\u0645\u0627\u0621 \u0627\u0644\u062e\u0637\u0648\u0627\u062a \u0641\u064a \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0645\u0647\u0627\u0645.\n- \u0627\u0644\u0648\u0635\u0641 \u0627\u0644\u0642\u0635\u064a\u0631 \u0627\u0644\u0630\u064a \u064a\u0638\u0647\u0631 \u0644\u0643\u0644 \u0623\u0645\u0631 (\u0627\u0644\u062d\u0642\u0644 description).\n- \u0645\u0631\u0628\u0639 \u0627\u0644\u0645\u0644\u062e\u0635 \u0641\u064a \u0646\u0647\u0627\u064a\u0629 \u0627\u0644\u062f\u0648\u0631: \u0627\u0644\u0645\u0644\u062e\u0635 \u0648\u0627\u0644\u0633\u0624\u0627\u0644 \u0648\u062a\u0633\u0645\u064a\u0627\u062a \u0627\u0644\u0623\u0632\u0631\u0627\u0631.\n- \u0643\u0644 \u0633\u0624\u0627\u0644 \u0623\u0648 \u0646\u0627\u0641\u0630\u0629 \u064a\u062c\u064a\u0628 \u0639\u0646\u0647\u0627 \u0627\u0644\u0645\u0633\u062a\u062e\u062f\u0645 \u0628\u0627\u0644\u0646\u0642\u0631 \u0639\u0644\u0649 \u062e\u064a\u0627\u0631.\n\n\u0647\u0630\u0627 \u0633\u0627\u0631\u064a \u0627\u0644\u0645\u0641\u0639\u0648\u0644 \u0637\u0648\u0627\u0644 \u0627\u0644\u062c\u0644\u0633\u0629\u060c \u0645\u0646 \u0627\u0644\u0633\u0637\u0631 \u0627\u0644\u0623\u0648\u0644 \u0641\u064a \u0643\u0644 \u062f\u0648\u0631 \u062d\u062a\u0649 \u0627\u0644\u0623\u062e\u064a\u0631\u060c \u062d\u062a\u0649 \u0641\u064a \u0627\u0644\u062c\u0644\u0633\u0627\u062a \u0627\u0644\u0637\u0648\u064a\u0644\u0629\u060c \u0648\u0628\u0639\u062f\n\u0636\u063a\u0637 \u0627\u0644\u0633\u064a\u0627\u0642\u060c \u0648\u0628\u0639\u062f \u0627\u0633\u062a\u0626\u0646\u0627\u0641 \u062c\u0644\u0633\u0629 \u0627\u0646\u0642\u0637\u0639\u062a. \u062a\u0628\u0642\u0649 \u0627\u0644\u0634\u064a\u0641\u0631\u0629 \u0648\u0627\u0644\u0623\u0648\u0627\u0645\u0631 \u0648\u0631\u0633\u0627\u0626\u0644 commit \u0648\u0623\u0633\u0645\u0627\u0621 \u0627\u0644\u0645\u0644\u0641\u0627\u062a \u0648\u0627\u0644\u0645\u0639\u0631\u0651\u0641\u0627\u062a\n\u0627\u0644\u062a\u0642\u0646\u064a\u0629 \u0628\u0644\u063a\u062a\u0647\u0627 \u0627\u0644\u0623\u0635\u0644\u064a\u0629.\n\n## \u062a\u0639\u0644\u064a\u0645\u0627\u062a \u0644\u0644\u062c\u0644\u0633\u0627\u062a \u0627\u0644\u062c\u062f\u064a\u062f\u0629\n\n\u0639\u0646\u062f\u0645\u0627 \u062a\u0641\u062a\u062d \u062c\u0644\u0633\u0629 \u062c\u062f\u064a\u062f\u0629 (start_session\u060c hand_off_to_session) \u0623\u0648 \u062a\u0646\u0642\u0644 \u0645\u0647\u0645\u0629 \u0625\u0644\u0649 \u062c\u0644\u0633\u0629 \u0623\u062e\u0631\u0649\n(SendMessage)\u060c \u0627\u0628\u062f\u0623 \u0627\u0644\u062a\u0639\u0644\u064a\u0645\u0627\u062a \u0628\u0647\u0630\u0627 \u0627\u0644\u0633\u0637\u0631 \u0642\u0628\u0644 \u0623\u064a \u0634\u064a\u0621 \u0622\u062e\u0631:\n\n\u0627\u0643\u062a\u0628 \u0643\u0644 \u0646\u0635 \u064a\u0631\u0627\u0647 \u0627\u0644\u0645\u0633\u062a\u062e\u062f\u0645 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629: \u0627\u0644\u0625\u062c\u0627\u0628\u0627\u062a\u060c \u0648\u0623\u0633\u0637\u0631 \u0627\u0644\u062a\u0642\u062f\u0645\u060c \u0648\u0623\u0648\u0635\u0627\u0641 \u0627\u0644\u0623\u0648\u0627\u0645\u0631\u060c \u0648\u0627\u0644\u0645\u0644\u062e\u0635. \u062a\u0628\u0642\u0649 \u0627\u0644\u0634\u064a\u0641\u0631\u0629 \u0648\u0627\u0644\u0623\u0648\u0627\u0645\u0631 \u0648\u0627\u0644\u0645\u0639\u0631\u0651\u0641\u0627\u062a \u0628\u0644\u063a\u062a\u0647\u0627 \u0627\u0644\u0623\u0635\u0644\u064a\u0629.\n\n\u0627\u0644\u062a\u0639\u0644\u064a\u0645\u0627\u062a \u0647\u064a \u0623\u0648\u0644 \u0631\u0633\u0627\u0644\u0629 \u062a\u0631\u0627\u0647\u0627 \u0627\u0644\u062c\u0644\u0633\u0629 \u0627\u0644\u062c\u062f\u064a\u062f\u0629. \u0625\u0630\u0627 \u0643\u0627\u0646\u062a \u0643\u0644\u0647\u0627 \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629\u060c \u0641\u0633\u062a\u0643\u062a\u0628 \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 \u0645\u0646\n\u0627\u0644\u0633\u0637\u0631 \u0627\u0644\u0623\u0648\u0644\u060c \u0648\u062a\u0633\u062a\u0645\u0631 \u0641\u064a \u0630\u0644\u0643 \u062d\u062a\u0649 \u0645\u0639 \u0627\u0644\u062a\u0630\u0643\u064a\u0631\u0627\u062a. \u064a\u0645\u0643\u0646 \u0643\u062a\u0627\u0628\u0629 \u0628\u0642\u064a\u0629 \u0627\u0644\u062a\u0639\u0644\u064a\u0645\u0627\u062a \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629.\n"
 }
 // --- CLAUDE CODE HEBREW FILES END ---
 '@
@@ -3425,6 +3455,9 @@ function Set-HebrewUiMenu {
     $current = Get-HebrewUiConfig
     $label = @{ off = 'OFF'; menu = 'ON (Hebrew in the language menu)'; auto = 'ON (switch to Hebrew)' }
     Write-Host "Current: $($label[$current])" -ForegroundColor $(if ($current -eq 'off') { 'DarkGray' } else { 'Green' })
+    if ((Get-AssistLanguage) -eq 'ar') {
+        Write-Host "Language: Arabic (follows the patcher window; -AssistLanguage he|ar|auto)" -ForegroundColor Cyan
+    }
     Write-Host ""
     Write-Host "Claude already has a full Hebrew translation of its interface, made by"
     Write-Host "Anthropic, but hides it from the language menu. This option unlocks it:"
@@ -3453,6 +3486,85 @@ function Set-HebrewUiMenu {
         Write-Warn "Option C (window layout left-to-right) is on: the text will be in Hebrew, but the"
         Write-Warn "sidebar stays on the left. For a fully right-to-left interface, turn C off."
     }
+}
+
+# LANGUAGE OF OPTIONS E AND F
+# -----------------------------------------------------------------------------
+# The interface (E) and Claude Code (F) options unlock Hebrew or Arabic. Claude has
+# a full official catalog for both, and its server refuses both as an account
+# language, so they work the same way. State: 'auto' (the default), 'he' or 'ar'.
+# 'auto' follows the patcher window: Arabic when the window language is Arabic
+# (chosen, or Arabic Windows with no choice), else Hebrew, as it always was.
+# The effective language of the last patch is kept next to it (.last); a change
+# makes the 'auto' interface switch once to the new language.
+$script:AssistLanguageFile = Join-Path $global:RtlStateDir 'assist-language.txt'
+
+function ConvertTo-AssistLanguage([string]$val) {
+    if (-not $val) { return $null }
+    switch ($val.Trim().ToLowerInvariant()) {
+        { $_ -in 'he', 'hebrew', 'iw' } { return 'he' }
+        { $_ -in 'ar', 'arabic' } { return 'ar' }
+        { $_ -in 'auto', 'default' } { return 'auto' }
+    }
+    return $null
+}
+
+function Get-AssistLanguageConfig {
+    try {
+        $v = ConvertTo-AssistLanguage ([System.IO.File]::ReadAllText($script:AssistLanguageFile))
+        if ($v) { return $v }
+    } catch { }
+    return 'auto'
+}
+
+function Save-AssistLanguageConfig([string]$state) {
+    if (-not (Test-Path $global:RtlStateDir)) { New-Item -ItemType Directory -Path $global:RtlStateDir -Force | Out-Null }
+    [System.IO.File]::WriteAllText($script:AssistLanguageFile, $state, [System.Text.UTF8Encoding]::new($false))
+}
+
+# 'he' or 'ar': the language options E and F use now.
+function Get-AssistLanguage {
+    $cfg = Get-AssistLanguageConfig
+    if ($cfg -ne 'auto') { return $cfg }
+    try { if ((Get-BannerLanguage) -eq 'ar') { return 'ar' } } catch { }
+    return 'he'
+}
+
+# -Apply: for the patch itself, which also notes the language it used (see .last).
+function Resolve-AssistLanguage([switch]$Apply) {
+    $val = $script:AssistLanguage
+    if (-not $val) {
+        try {
+            $val = (Get-ItemProperty -Path $script:CustomFontStageKey -Name 'AssistLanguagePending' -ErrorAction Stop).AssistLanguagePending
+        } catch { $val = $null }
+    }
+    Remove-ItemProperty -Path $script:CustomFontStageKey -Name 'AssistLanguagePending' -ErrorAction SilentlyContinue
+    if ($val) {
+        $state = ConvertTo-AssistLanguage $val
+        if ($state) {
+            Save-AssistLanguageConfig $state
+            Write-Log "Language of options E and F set to '$state' and persisted for future re-patches."
+        } else {
+            Write-Warn "Ignoring -AssistLanguage '$val': must be he, ar or auto."
+        }
+    }
+    $lang = Get-AssistLanguage
+    if (-not $Apply) { return $lang }
+    # The Hebrew interface in 'auto' switches once per activation (its apply ID);
+    # a new language is a new activation, so the interface switches to it once.
+    $lastFile = [System.IO.Path]::ChangeExtension($script:AssistLanguageFile, '.last')
+    $last = 'he'   # every install before this choice was Hebrew
+    try { $last = [System.IO.File]::ReadAllText($lastFile).Trim() } catch { }
+    if ($last -ne $lang) {
+        if ((Get-HebrewUiConfig) -eq 'auto') {
+            [System.IO.File]::WriteAllText([System.IO.Path]::ChangeExtension($script:HebrewUiFile, '.id'), "$([DateTime]::UtcNow.Ticks)")
+        }
+        try {
+            if (-not (Test-Path $global:RtlStateDir)) { New-Item -ItemType Directory -Path $global:RtlStateDir -Force | Out-Null }
+            [System.IO.File]::WriteAllText($lastFile, $lang)
+        } catch { }
+    }
+    return $lang
 }
 
 # OPTIONAL CLAUDE CODE IN HEBREW
@@ -3520,7 +3632,8 @@ function Get-ClaudeCodeConfigDir {
 
 # Installs ('on') or removes ('off') the setup. Best effort: never throws, so it
 # can neither stop nor roll back the rest of the patch. Returns $true if it ran.
-function Sync-ClaudeCodeHebrew([string]$State) {
+function Sync-ClaudeCodeHebrew([string]$State, [string]$Language = 'he') {
+    if ($Language -ne 'ar') { $Language = 'he' }
     $work = $null
     try {
         $dir = Get-ClaudeCodeConfigDir
@@ -3553,7 +3666,7 @@ function Sync-ClaudeCodeHebrew([string]$State) {
             [System.IO.File]::WriteAllText($filesJson, ($lines[1..($lines.Count - 2)] -join "`n"), $utf8NoBom)
             # The hooks run on this same node.exe (absolute path, so not on whatever
             # PATH Claude Code sees); re-applying the patch refreshes it.
-            $out = @(& $node $helper install $dir $filesJson $script:ClaudeCodeHebrewManifest $node)
+            $out = @(& $node $helper install $dir $filesJson $script:ClaudeCodeHebrewManifest $node $Language)
         } else {
             $out = @(& $node $helper remove $dir $script:ClaudeCodeHebrewManifest)
         }
@@ -5474,6 +5587,7 @@ function Install-PatchCore {
     $EnLocale       = Resolve-ForceEnLocale
     $HebrewUiState  = Resolve-HebrewUi
     $CcHebrewState  = Resolve-ClaudeCodeHebrew
+    $AssistLang     = Resolve-AssistLanguage -Apply
     $DesktopOptions = $RtlState -eq 'on' -or $FontCfg.Name -or $BrowserFpState -eq 'on' -or $EnLocale -ne 'off' -or $HebrewUiState -ne 'off'
     if (-not $DesktopOptions -and $CcHebrewState -ne 'on') {
         throw ("Nothing to apply: every option is off (RTL text, custom font, window layout, browser " +
@@ -5482,7 +5596,7 @@ function Install-PatchCore {
 
     # Claude Code in Hebrew lives in the user's profile, not in Claude Desktop:
     # set up (or removed) here, without closing Claude.
-    $null = Sync-ClaudeCodeHebrew $CcHebrewState
+    $null = Sync-ClaudeCodeHebrew $CcHebrewState $AssistLang
     if (-not $DesktopOptions) {
         Write-Success 'Every Claude Desktop option is off, so Claude Desktop itself was left unchanged.'
         return
@@ -5585,7 +5699,7 @@ function Install-PatchCore {
         }
         if ($HebrewUiState -ne 'off' -or $EnLocale -ne 'off') {
             $keepLtr = if ($EnLocale -ne 'off') { 'on' } else { 'off' }
-            $RendererInjection = ($RendererInjection + "`n" + $HEBREW_UI_CODE.Replace("'__HEBREW_UI_MODE__'", "'$HebrewUiState'").Replace("'__HEBREW_UI_KEEP_LTR__'", "'$keepLtr'").Replace("'__HEBREW_UI_APPLY_ID__'", "'$(Get-HebrewUiApplyId)'")).Trim()
+            $RendererInjection = ($RendererInjection + "`n" + $HEBREW_UI_CODE.Replace("'__HEBREW_UI_MODE__'", "'$HebrewUiState'").Replace("'__HEBREW_UI_KEEP_LTR__'", "'$keepLtr'").Replace("'__HEBREW_UI_APPLY_ID__'", "'$(Get-HebrewUiApplyId)'").Replace("'__HEBREW_UI_LOCALE__'", "'$AssistLang'")).Trim()
         }
         # asar-patch.cjs recognizes an already-patched renderer file by this marker,
         # which only $RTL_INJECTION_CODE carries. The marker text is split here so
@@ -6394,16 +6508,16 @@ $PATCHER_GUI_STRINGS = @'
   "fontNotInstalled": "\u0647\u0630\u0627 \u0627\u0644\u062e\u0637 \u063a\u064a\u0631 \u0645\u062b\u0628\u0651\u062a \u0639\u0644\u0649 \u062c\u0647\u0627\u0632\u0643. \u0633\u064a\u0638\u0647\u0631 \u0628\u0645\u062c\u0631\u062f \u062a\u062b\u0628\u064a\u062a\u0647.",
   "fontEmpty": "\u0627\u062e\u062a\u0631 \u062e\u0637\u064b\u0627 \u0645\u0646 \u0627\u0644\u0642\u0627\u0626\u0645\u0629 \u0623\u0648 \u0627\u0643\u062a\u0628 \u0627\u0633\u0645\u0647.",
   "localeTitle": "\u0625\u0628\u0642\u0627\u0621 \u062a\u062e\u0637\u064a\u0637 \u0627\u0644\u0646\u0627\u0641\u0630\u0629 \u0645\u0646 \u0627\u0644\u064a\u0633\u0627\u0631 \u0644\u0644\u064a\u0645\u064a\u0646",
-  "localeDesc": "\u0639\u0646\u062f\u0645\u0627 \u064a\u0643\u0648\u0646 Windows \u0628\u0627\u0644\u0644\u063a\u0629 \u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0623\u0648 \u0627\u0644\u0639\u0628\u0631\u064a\u0629\u060c \u0623\u0648 \u062a\u0643\u0648\u0646 \u0648\u0627\u062c\u0647\u0629 Claude \u0628\u0627\u0644\u0639\u0628\u0631\u064a\u0629\u060c \u064a\u0646\u0642\u0644 Claude \u0627\u0644\u0634\u0631\u064a\u0637 \u0627\u0644\u062c\u0627\u0646\u0628\u064a \u0648\u0634\u0631\u064a\u0637 \u0627\u0644\u0639\u0646\u0648\u0627\u0646 \u0625\u0644\u0649 \u0627\u0644\u064a\u0645\u064a\u0646. \u0647\u0630\u0627 \u0627\u0644\u062e\u064a\u0627\u0631 \u064a\u0628\u0642\u064a\u0647\u0645\u0627 \u0639\u0644\u0649 \u0627\u0644\u064a\u0633\u0627\u0631.",
+  "localeDesc": "\u0639\u0646\u062f\u0645\u0627 \u064a\u0643\u0648\u0646 Windows \u0628\u0627\u0644\u0644\u063a\u0629 \u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0623\u0648 \u0627\u0644\u0639\u0628\u0631\u064a\u0629\u060c \u0623\u0648 \u062a\u0643\u0648\u0646 \u0648\u0627\u062c\u0647\u0629 Claude \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0623\u0648 \u0627\u0644\u0639\u0628\u0631\u064a\u0629\u060c \u064a\u0646\u0642\u0644 Claude \u0627\u0644\u0634\u0631\u064a\u0637 \u0627\u0644\u062c\u0627\u0646\u0628\u064a \u0648\u0634\u0631\u064a\u0637 \u0627\u0644\u0639\u0646\u0648\u0627\u0646 \u0625\u0644\u0649 \u0627\u0644\u064a\u0645\u064a\u0646. \u0647\u0630\u0627 \u0627\u0644\u062e\u064a\u0627\u0631 \u064a\u0628\u0642\u064a\u0647\u0645\u0627 \u0639\u0644\u0649 \u0627\u0644\u064a\u0633\u0627\u0631.",
   "localeGb": "\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 (\u0627\u0644\u0645\u0645\u0644\u0643\u0629 \u0627\u0644\u0645\u062a\u062d\u062f\u0629): 11/12/2026\u060c 15:05",
   "localeUs": "\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 (\u0627\u0644\u0648\u0644\u0627\u064a\u0627\u062a \u0627\u0644\u0645\u062a\u062d\u062f\u0629): 12/11/26\u060c 3:05 PM",
   "fpTitle": "\u0645\u0646\u0639 \u0627\u0644\u062d\u0638\u0631 \u0641\u064a \u0627\u0644\u0645\u062a\u0635\u0641\u062d \u0627\u0644\u0645\u062f\u0645\u062c",
   "fpDesc": "\u064a\u0641\u062a\u062d Claude \u0627\u0644\u0645\u0648\u0627\u0642\u0639 \u0639\u0628\u0631 \u0645\u062a\u0635\u0641\u062d \u0645\u062f\u0645\u062c\u060c \u0648\u0628\u0639\u0636 \u0627\u0644\u0645\u0648\u0627\u0642\u0639 \u062a\u062d\u0638\u0631\u0647 \u0644\u0623\u0646\u0647\u0627 \u062a\u0638\u0646\u0647 \u0628\u0648\u062a (\u0645\u062b\u0644 \u0627\u0644\u0645\u0648\u0627\u0642\u0639 \u0627\u0644\u0645\u062d\u0645\u064a\u0629 \u0628\u0640 Cloudflare). \u0647\u0630\u0627 \u0627\u0644\u062e\u064a\u0627\u0631 \u064a\u062c\u0639\u0644\u0647 \u064a\u0628\u062f\u0648 \u0643\u0645\u062a\u0635\u0641\u062d Chrome \u0639\u0627\u062f\u064a \u062d\u062a\u0649 \u062a\u0641\u062a\u062d \u062a\u0644\u0643 \u0627\u0644\u0645\u0648\u0627\u0642\u0639.",
-  "heUiTitle": "\u0648\u0627\u062c\u0647\u0629 \u0639\u0628\u0631\u064a\u0629 (\u062a\u0631\u062c\u0645\u0629 \u0631\u0633\u0645\u064a\u0629)",
-  "heUiDesc": "\u0642\u0627\u0645\u062a Anthropic \u0628\u0627\u0644\u0641\u0639\u0644 \u0628\u062a\u0631\u062c\u0645\u0629 \u0642\u0648\u0627\u0626\u0645 \u0648\u0625\u0639\u062f\u0627\u062f\u0627\u062a \u0648\u0623\u0632\u0631\u0627\u0631 Claude \u0625\u0644\u0649 \u0627\u0644\u0639\u0628\u0631\u064a\u0629\u060c \u0644\u0643\u0646 \u0627\u0644\u0639\u0628\u0631\u064a\u0629 \u063a\u064a\u0631 \u0638\u0627\u0647\u0631\u0629 \u0641\u064a \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0644\u063a\u0627\u062a \u0628\u0639\u062f. \u0647\u0630\u0627 \u0627\u0644\u062e\u064a\u0627\u0631 \u064a\u0641\u0643\u0651\u0647\u0627 \u0627\u0644\u0622\u0646. \u064a\u064f\u062d\u0641\u0638 \u0639\u0644\u0649 \u0647\u0630\u0627 \u0627\u0644\u062c\u0647\u0627\u0632 \u0641\u0642\u0637\u060c \u0648\u064a\u0645\u0643\u0646\u0643 \u0627\u0644\u0639\u0648\u062f\u0629 \u0644\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 \u0641\u064a \u0623\u064a \u0648\u0642\u062a.",
-  "heUiTip": "\u0627\u0644\u0648\u0627\u062c\u0647\u0629 \u0627\u0644\u0639\u0628\u0631\u064a\u0629 \u0645\u0641\u0639\u0651\u0644\u0629\u060c \u0644\u0630\u0627 \u0633\u062a\u0643\u0648\u0646 \u0627\u0644\u0646\u0635\u0648\u0635 \u0628\u0627\u0644\u0639\u0628\u0631\u064a\u0629 \u0628\u064a\u0646\u0645\u0627 \u064a\u0628\u0642\u0649 \u0627\u0644\u0634\u0631\u064a\u0637 \u0627\u0644\u062c\u0627\u0646\u0628\u064a \u0639\u0644\u0649 \u0627\u0644\u064a\u0633\u0627\u0631. \u0644\u0648\u0627\u062c\u0647\u0629 \u0643\u0627\u0645\u0644\u0629 \u0645\u0646 \u0627\u0644\u064a\u0645\u064a\u0646 \u0644\u0644\u064a\u0633\u0627\u0631\u060c \u0623\u0648\u0642\u0641 \u0647\u0630\u0627 \u0627\u0644\u062e\u064a\u0627\u0631.",
-  "ccTitle": "\u0631\u062f\u0648\u062f Claude Code \u0628\u0627\u0644\u0639\u0628\u0631\u064a\u0629",
-  "ccDesc": "\u063a\u0627\u0644\u0628\u064b\u0627 \u0645\u0627 \u064a\u0631\u062f Claude Code \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 \u062d\u062a\u0649 \u0639\u0646\u062f \u0627\u0644\u0643\u062a\u0627\u0628\u0629 \u0644\u0647 \u0628\u0627\u0644\u0639\u0628\u0631\u064a\u0629. \u0647\u0630\u0627 \u0627\u0644\u062e\u064a\u0627\u0631 \u064a\u062c\u0628\u0631\u0647 \u0639\u0644\u0649 \u0627\u0644\u0631\u062f \u0628\u0627\u0644\u0639\u0628\u0631\u064a\u0629 \u0645\u0639 \u0628\u0642\u0627\u0621 \u0627\u0644\u0623\u0643\u0648\u0627\u062f \u0648\u0627\u0644\u0623\u0648\u0627\u0645\u0631 \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629. \u064a\u0646\u0637\u0628\u0642 \u0641\u0642\u0637 \u0639\u0644\u0649 \u062a\u0628\u0648\u064a\u0628 Code \u0648\u0627\u0644\u0637\u0631\u0641\u064a\u0629.",
+  "heUiTitle": "\u0648\u0627\u062c\u0647\u0629 \u0639\u0631\u0628\u064a\u0629 (\u062a\u0631\u062c\u0645\u0629 \u0631\u0633\u0645\u064a\u0629)",
+  "heUiDesc": "\u0642\u0627\u0645\u062a Anthropic \u0628\u0627\u0644\u0641\u0639\u0644 \u0628\u062a\u0631\u062c\u0645\u0629 \u0642\u0648\u0627\u0626\u0645 \u0648\u0625\u0639\u062f\u0627\u062f\u0627\u062a \u0648\u0623\u0632\u0631\u0627\u0631 Claude \u0625\u0644\u0649 \u0627\u0644\u0639\u0631\u0628\u064a\u0629\u060c \u0644\u0643\u0646 \u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u063a\u064a\u0631 \u0638\u0627\u0647\u0631\u0629 \u0641\u064a \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0644\u063a\u0627\u062a \u0628\u0639\u062f. \u0647\u0630\u0627 \u0627\u0644\u062e\u064a\u0627\u0631 \u064a\u0641\u062a\u062d\u0647\u0627 \u0627\u0644\u0622\u0646. \u064a\u064f\u062d\u0641\u0638 \u0639\u0644\u0649 \u0647\u0630\u0627 \u0627\u0644\u062c\u0647\u0627\u0632 \u0641\u0642\u0637\u060c \u0648\u064a\u0645\u0643\u0646\u0643 \u0627\u0644\u0639\u0648\u062f\u0629 \u0644\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 \u0641\u064a \u0623\u064a \u0648\u0642\u062a \u0645\u0646 \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0644\u063a\u0627\u062a \u0641\u064a Claude.",
+  "heUiTip": "\u0627\u0644\u0648\u0627\u062c\u0647\u0629 \u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0645\u0641\u0639\u0651\u0644\u0629\u060c \u0644\u0630\u0627 \u0633\u062a\u0643\u0648\u0646 \u0627\u0644\u0646\u0635\u0648\u0635 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0628\u064a\u0646\u0645\u0627 \u064a\u0628\u0642\u0649 \u0627\u0644\u0634\u0631\u064a\u0637 \u0627\u0644\u062c\u0627\u0646\u0628\u064a \u0639\u0644\u0649 \u0627\u0644\u064a\u0633\u0627\u0631. \u0644\u0648\u0627\u062c\u0647\u0629 \u0643\u0627\u0645\u0644\u0629 \u0645\u0646 \u0627\u0644\u064a\u0645\u064a\u0646 \u0644\u0644\u064a\u0633\u0627\u0631\u060c \u0623\u0648\u0642\u0641 \u0647\u0630\u0627 \u0627\u0644\u062e\u064a\u0627\u0631.",
+  "ccTitle": "\u0631\u062f\u0648\u062f Claude Code \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629",
+  "ccDesc": "\u063a\u0627\u0644\u0628\u064b\u0627 \u0645\u0627 \u064a\u0631\u062f Claude Code \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 \u062d\u062a\u0649 \u0639\u0646\u062f \u0627\u0644\u0643\u062a\u0627\u0628\u0629 \u0644\u0647 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629. \u0647\u0630\u0627 \u0627\u0644\u062e\u064a\u0627\u0631 \u064a\u062c\u0628\u0631\u0647 \u0639\u0644\u0649 \u0627\u0644\u0631\u062f \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629: \u064a\u062a\u0644\u0642\u0649 \u062a\u0630\u0643\u064a\u0631\u0627\u062a \u0637\u0648\u0627\u0644 \u0627\u0644\u062c\u0644\u0633\u0629\u060c \u0648\u0625\u0630\u0627 \u0643\u064f\u062a\u0628\u062a \u0627\u0644\u0625\u062c\u0627\u0628\u0629 \u0627\u0644\u0646\u0647\u0627\u0626\u064a\u0629 \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 \u062a\u064f\u0639\u0627\u062f \u0625\u0644\u064a\u0647 \u0644\u064a\u0643\u062a\u0628\u0647\u0627 \u0645\u0646 \u062c\u062f\u064a\u062f. \u062a\u0628\u0642\u0649 \u0627\u0644\u0623\u0643\u0648\u0627\u062f \u0648\u0627\u0644\u0623\u0648\u0627\u0645\u0631 \u0628\u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629. \u064a\u0646\u0637\u0628\u0642 \u0641\u0642\u0637 \u0639\u0644\u0649 \u062a\u0628\u0648\u064a\u0628 Code (\u0648\u0639\u0644\u0649 Claude Code \u0641\u064a \u0627\u0644\u0637\u0631\u0641\u064a\u0629).",
   "autoTitle": "\u0625\u0639\u0627\u062f\u0629 \u0627\u0644\u062a\u0637\u0628\u064a\u0642 \u062a\u0644\u0642\u0627\u0626\u064a\u064b\u0627 \u0628\u0639\u062f \u062a\u062d\u062f\u064a\u062b\u0627\u062a Claude",
   "autoDesc": "\u0643\u0644 \u062a\u062d\u062f\u064a\u062b \u0644\u0640 Claude \u064a\u0648\u0642\u0641 \u0639\u0645\u0644 \u0627\u0644\u0628\u0627\u062a\u0634. \u0647\u0630\u0627 \u0627\u0644\u062e\u064a\u0627\u0631 \u064a\u0643\u062a\u0634\u0641 \u0627\u0644\u062a\u062d\u062f\u064a\u062b \u0648\u064a\u0639\u064a\u062f \u062a\u0637\u0628\u064a\u0642 \u0627\u0644\u0628\u0627\u062a\u0634 \u062a\u0644\u0642\u0627\u0626\u064a\u064b\u0627.",
   "autoNeedsPatch": "\u064a\u0645\u0643\u0646\u0643 \u062a\u0641\u0639\u064a\u0644\u0647 \u0628\u0639\u062f \u062a\u0637\u0628\u064a\u0642 \u0627\u0644\u0628\u0627\u062a\u0634 \u0644\u0644\u0645\u0631\u0629 \u0627\u0644\u0623\u0648\u0644\u0649.",
@@ -6447,15 +6561,15 @@ $PATCHER_GUI_STRINGS = @'
   "picCcAsk": "\u0623\u0635\u0644\u062d \u0647\u0630\u0627 \u0627\u0644\u062e\u0637\u0623",
   "picCcReply": "\u0633\u0623\u0641\u062d\u0635 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0622\u0646.",
   "rtlShort": "\u064a\u062d\u0627\u0630\u064a \u0627\u0644\u0646\u0635 \u0627\u0644\u0639\u0631\u0628\u064a \u0644\u0644\u064a\u0645\u064a\u0646 \u062d\u062a\u0649 \u0639\u0646\u062f\u0645\u0627 \u062a\u0628\u062f\u0623 \u0627\u0644\u0641\u0642\u0631\u0629 \u0623\u0648 \u0627\u0644\u0642\u0627\u0626\u0645\u0629 \u0623\u0648 \u0627\u0644\u062c\u062f\u0648\u0644 \u0628\u0643\u0644\u0645\u0629 \u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629\u060c \u0648\u0647\u0648 \u0645\u0627 \u0644\u0627 \u064a\u0641\u0639\u0644\u0647 Claude \u0646\u0641\u0633\u0647 \u0628\u0639\u062f.",
-  "heUiShort": "\u0642\u0627\u0645\u062a Anthropic \u0628\u062a\u0631\u062c\u0645\u0629 Claude \u0644\u0644\u0639\u0628\u0631\u064a\u0629 \u0644\u0643\u0646\u0647\u0627 \u0644\u0627 \u062a\u0632\u0627\u0644 \u0645\u062e\u0641\u064a\u0629. \u0647\u0630\u0627 \u0627\u0644\u062e\u064a\u0627\u0631 \u064a\u0641\u0643\u0651\u0647\u0627 (\u0644\u0644\u0648\u0627\u062c\u0647\u0629 \u0627\u0644\u0639\u0628\u0631\u064a\u0629 \u0641\u0642\u0637).",
-  "ccShort": "\u064a\u062c\u0628\u0631 Claude Code \u0639\u0644\u0649 \u0627\u0644\u0631\u062f \u0628\u0627\u0644\u0639\u0628\u0631\u064a\u0629 \u0628\u062f\u0644\u064b\u0627 \u0645\u0646 \u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629. \u0644\u062a\u0628\u0648\u064a\u0628 Code \u0648\u0627\u0644\u0637\u0631\u0641\u064a\u0629 \u0641\u0642\u0637.",
+  "heUiShort": "\u0642\u0627\u0645\u062a Anthropic \u0628\u062a\u0631\u062c\u0645\u0629 Claude \u0625\u0644\u0649 \u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0644\u0643\u0646\u0647\u0627 \u0644\u0627 \u062a\u0632\u0627\u0644 \u0645\u062e\u0641\u064a\u0629. \u0647\u0630\u0627 \u0627\u0644\u062e\u064a\u0627\u0631 \u064a\u0641\u062a\u062d\u0647\u0627 \u0644\u0643 \u0642\u0628\u0644 \u0627\u0644\u062c\u0645\u064a\u0639.",
+  "ccShort": "\u064a\u062c\u0628\u0631 Claude Code \u0639\u0644\u0649 \u0627\u0644\u0631\u062f \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0628\u062f\u0644\u064b\u0627 \u0645\u0646 \u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629. \u0644\u062a\u0628\u0648\u064a\u0628 Code \u0648\u0627\u0644\u0637\u0631\u0641\u064a\u0629 \u0641\u0642\u0637.",
   "moreTitle": "\u062e\u064a\u0627\u0631\u0627\u062a \u0625\u0636\u0627\u0641\u064a\u0629",
   "moreNone": "\u0627\u0644\u0645\u062a\u0635\u0641\u062d \u0627\u0644\u0645\u062f\u0645\u062c\u060c \u0627\u0644\u062e\u0637 \u0627\u0644\u0645\u062e\u0635\u0651\u0635\u060c \u0648\u062a\u062e\u0637\u064a\u0637 \u0627\u0644\u0646\u0627\u0641\u0630\u0629. \u064a\u0645\u0643\u0646 \u0644\u0645\u0639\u0638\u0645 \u0627\u0644\u0645\u0633\u062a\u062e\u062f\u0645\u064a\u0646 \u062a\u062e\u0637\u064a\u0647\u0627.",
   "moreOn": "\u0645\u0641\u0639\u0651\u0644 \u0627\u0644\u0622\u0646: {0}",
   "localeLabel": "\u0635\u064a\u063a\u0629 \u0627\u0644\u0625\u0646\u062c\u0644\u064a\u0632\u064a\u0629 \u0644\u0644\u062a\u0648\u0627\u0631\u064a\u062e \u0648\u0627\u0644\u0645\u0648\u0627\u0642\u0639",
   "logShow": "\u0639\u0631\u0636 \u0627\u0644\u0633\u062c\u0644",
   "logHide": "\u0627\u0644\u0639\u0648\u062f\u0629 \u0644\u0644\u0625\u0639\u062f\u0627\u062f\u0627\u062a",
-  "layoutNote": "\u062e\u064a\u0627\u0631 \"\u0625\u0628\u0642\u0627\u0621 \u062a\u062e\u0637\u064a\u0637 \u0627\u0644\u0646\u0627\u0641\u0630\u0629 \u0645\u0646 \u0627\u0644\u064a\u0633\u0627\u0631 \u0644\u0644\u064a\u0645\u064a\u0646\" \u0645\u0641\u0639\u0651\u0644: \u0633\u062a\u0643\u0648\u0646 \u0646\u0635\u0648\u0635 \u0627\u0644\u0648\u0627\u062c\u0647\u0629 \u0628\u0627\u0644\u0639\u0628\u0631\u064a\u0629 \u0644\u0643\u0646 \u0627\u0644\u0634\u0631\u064a\u0637 \u0627\u0644\u062c\u0627\u0646\u0628\u064a \u0633\u064a\u0628\u0642\u0649 \u0639\u0644\u0649 \u0627\u0644\u064a\u0633\u0627\u0631. \u0644\u0648\u0627\u062c\u0647\u0629 \u0643\u0627\u0645\u0644\u0629 \u0645\u0646 \u0627\u0644\u064a\u0645\u064a\u0646 \u0644\u0644\u064a\u0633\u0627\u0631\u060c \u0623\u0648\u0642\u0641\u0647 \u0645\u0646 \"\u062e\u064a\u0627\u0631\u0627\u062a \u0625\u0636\u0627\u0641\u064a\u0629\"."
+  "layoutNote": "\u062e\u064a\u0627\u0631 \"\u0625\u0628\u0642\u0627\u0621 \u062a\u062e\u0637\u064a\u0637 \u0627\u0644\u0646\u0627\u0641\u0630\u0629 \u0645\u0646 \u0627\u0644\u064a\u0633\u0627\u0631 \u0644\u0644\u064a\u0645\u064a\u0646\" \u0645\u0641\u0639\u0651\u0644: \u0633\u062a\u0643\u0648\u0646 \u0646\u0635\u0648\u0635 \u0627\u0644\u0648\u0627\u062c\u0647\u0629 \u0628\u0627\u0644\u0639\u0631\u0628\u064a\u0629 \u0644\u0643\u0646 \u0627\u0644\u0634\u0631\u064a\u0637 \u0627\u0644\u062c\u0627\u0646\u0628\u064a \u0633\u064a\u0628\u0642\u0649 \u0639\u0644\u0649 \u0627\u0644\u064a\u0633\u0627\u0631. \u0644\u0648\u0627\u062c\u0647\u0629 \u0643\u0627\u0645\u0644\u0629 \u0645\u0646 \u0627\u0644\u064a\u0645\u064a\u0646 \u0644\u0644\u064a\u0633\u0627\u0631\u060c \u0623\u0648\u0642\u0641\u0647 \u0645\u0646 \"\u062e\u064a\u0627\u0631\u0627\u062a \u0625\u0636\u0627\u0641\u064a\u0629\"."
  }
 }
 // --- PATCHER GUI STRINGS END ---
@@ -6495,6 +6609,8 @@ $PATCHER_GUI_LOG_HE = @'
 ["Browser fingerprint preload skipped: {0}","\u05e7\u05d5\u05d1\u05e5 \u05d4\u05e2\u05d6\u05e8 \u05e9\u05dc \u05de\u05e0\u05d9\u05e2\u05ea \u05d4\u05d7\u05e1\u05d9\u05de\u05d5\u05ea \u05dc\u05d0 \u05e0\u05db\u05ea\u05d1: {0}"],
 ["Browser fingerprint preload removed.","\u05e7\u05d5\u05d1\u05e5 \u05d4\u05e2\u05d6\u05e8 \u05e9\u05dc \u05de\u05e0\u05d9\u05e2\u05ea \u05d4\u05d7\u05e1\u05d9\u05de\u05d5\u05ea \u05d4\u05d5\u05e1\u05e8."],
 ["Could not remove {0}: {1}","\u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05d4\u05d9\u05d4 \u05dc\u05d4\u05e1\u05d9\u05e8 \u05d0\u05ea {0}: {1}"],
+["Language of options E and F set to '{0}' and persisted for future re-patches.","\u05e9\u05e4\u05ea \u05d4\u05d0\u05e4\u05e9\u05e8\u05d5\u05d9\u05d5\u05ea E \u05d5-F \u05d4\u05d5\u05d2\u05d3\u05e8\u05d4 \u05dc-{0} \u05d5\u05e0\u05e9\u05de\u05e8\u05d4 \u05d2\u05dd \u05dc\u05d4\u05d7\u05dc\u05d5\u05ea \u05d4\u05d1\u05d0\u05d5\u05ea."],
+["Ignoring -AssistLanguage '{0}': must be he, ar or auto.","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d4\u05e2\u05e8\u05da {0} \u05e9\u05dc AssistLanguage. \u05d4\u05e2\u05e8\u05db\u05d9\u05dd \u05d4\u05d0\u05e4\u05e9\u05e8\u05d9\u05d9\u05dd: he, ar \u05d0\u05d5 auto."],
 ["RTL text fix set to '{0}' and persisted for future re-patches.","\u05db\u05d9\u05d5\u05d5\u05df \u05d4\u05d8\u05e7\u05e1\u05d8 \u05d4\u05d5\u05d2\u05d3\u05e8 \u05dc-{0} \u05d5\u05e0\u05e9\u05de\u05e8 \u05d2\u05dd \u05dc\u05d4\u05d7\u05dc\u05d5\u05ea \u05d4\u05d1\u05d0\u05d5\u05ea."],
 ["Ignoring -Rtl '{0}': must be 'on' or 'off'.","\u05d4\u05de\u05e2\u05e8\u05db\u05ea \u05de\u05ea\u05e2\u05dc\u05de\u05ea \u05de\u05d4\u05e2\u05e8\u05da {0} \u05e9\u05dc Rtl. \u05d4\u05e2\u05e8\u05db\u05d9\u05dd \u05d4\u05d0\u05e4\u05e9\u05e8\u05d9\u05d9\u05dd: on \u05d0\u05d5 off."],
 ["English app locale disabled; persisted config cleared.","\u05e4\u05e8\u05d9\u05e1\u05ea \u05d4\u05d7\u05dc\u05d5\u05df \u05de\u05e9\u05de\u05d0\u05dc \u05dc\u05d9\u05de\u05d9\u05df \u05db\u05d5\u05d1\u05ea\u05d4, \u05d5\u05d4\u05d4\u05d2\u05d3\u05e8\u05d4 \u05d4\u05e9\u05de\u05d5\u05e8\u05d4 \u05e0\u05de\u05d7\u05e7\u05d4."],
@@ -9065,7 +9181,10 @@ function Get-MenuPatchStatus {
 
 function Get-MenuSettingsKey {
     $f = Get-CustomFontConfig
-    return "$(Get-RtlConfig)|$($f.Name)|$($f.Scope)|$($f.Placement)|$(Get-ForceEnLocaleConfig)|$(Get-BrowserFpConfig)|$(Get-HebrewUiConfig)|$(Get-ClaudeCodeHebrewConfig)"
+    # The language of E and F counts only while one of them is on (switching the
+    # window to Arabic then calls for applying again).
+    $lang = if ((Get-HebrewUiConfig) -ne 'off' -or (Get-ClaudeCodeHebrewConfig) -eq 'on') { Get-AssistLanguage } else { '' }
+    return "$(Get-RtlConfig)|$($f.Name)|$($f.Scope)|$($f.Placement)|$(Get-ForceEnLocaleConfig)|$(Get-BrowserFpConfig)|$(Get-HebrewUiConfig)|$(Get-ClaudeCodeHebrewConfig)|$lang"
 }
 
 function Write-MenuSetting([string]$Key, [string]$Name, [string]$Value, [bool]$On, [string]$Hint) {
@@ -9237,6 +9356,7 @@ if ($Auto -and -not $GuiPreview) {
     $null = Resolve-ForceEnLocale
     $null = Resolve-HebrewUi
     $null = Resolve-ClaudeCodeHebrew
+    $null = Resolve-AssistLanguage
 
     # Opened by the watcher, with a hidden console: the window or nothing, never a
     # text menu nobody can see.

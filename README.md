@@ -235,6 +235,18 @@ Claude already ships a complete Hebrew translation of its interface, made by Ant
 
 It works with or without the other features. If **C** (window layout left-to-right) is on too, the text is in Hebrew and the sidebar stays on the left. For a fully right-to-left interface, turn C off.
 
+### Arabic instead of Hebrew
+
+Anthropic also has a full Arabic translation of the interface, hidden the same way. Options **E** and **F** unlock Arabic instead of Hebrew when the patcher window is in Arabic: you picked Arabic for it, or Windows is in Arabic and you picked no window language. Otherwise they stay Hebrew, as before. You can also set the language explicitly:
+
+```powershell
+.\patch.ps1 -AssistLanguage ar     # interface and Claude Code in Arabic
+.\patch.ps1 -AssistLanguage he     # always Hebrew
+.\patch.ps1 -AssistLanguage auto   # follow the window language (the default)
+```
+
+After changing the language, apply the patch again. In `auto` mode the interface switches to the new language once, and Claude Code gets its rules and reminders in the new language instead of the old one.
+
 ## 💻 Optional: Claude Code answers in Hebrew
 
 Claude Code (the **Code** tab in Claude Desktop, or `claude` in a terminal) often answers in English even when you write in Hebrew: it reads a lot of English tool output, and its progress lines and answers follow. Option **F** (or `-ClaudeCodeHebrew on`) sets it up to write to you in Hebrew, from the first line of a session to the last:
