@@ -145,9 +145,50 @@ test('planLocaleStorage: turning the option off and on again (a new ID) switches
     assert.deepEqual(Object.keys(api.planLocaleStorage('auto', ls, '__HEBREW_UI_APPLY_ID__').set), []); // unreplaced placeholder
 });
 
-test('planLocaleStorage: menu mode never writes', () => {
+test('planLocaleStorage: menu mode never switches by itself', () => {
     const plan = api.planLocaleStorage('menu', { 'spa:locale': 'en-US' });
     assert.deepEqual(Object.keys(plan.set), []);
+});
+
+test('planLocaleStorage: the "auto" switch counts as picking Hebrew', () => {
+    const first = api.planLocaleStorage('auto', { 'spa:locale': 'en-US' });
+    assert.equal(first.set[api.LS_CHOICE], 'he');
+});
+
+test('planLocaleStorage: Hebrew the user picked is put back after a run without the patch', () => {
+    // After a Claude update the new version starts unpatched and puts the account
+    // language back in spa:locale; the last pick (LS_CHOICE) is still Hebrew.
+    for (const mode of ['menu', 'auto']) {
+        const plan = api.planLocaleStorage(mode, { [api.LS_APPLIED]: '1', [api.LS_CHOICE]: 'he', 'spa:locale': 'en-US', 'spa:locale-source': 'account' });
+        assert.equal(plan.set['spa:locale'], 'he', mode);
+        assert.equal(plan.set['spa:locale-source'], 'user_choice', mode);
+        const gone = api.planLocaleStorage(mode, { [api.LS_APPLIED]: '1', [api.LS_CHOICE]: 'he' });
+        assert.equal(gone.set['spa:locale'], 'he', `${mode}: also when spa:locale is gone`);
+    }
+});
+
+test('planLocaleStorage: another language the user picked is kept', () => {
+    const plan = api.planLocaleStorage('auto', { [api.LS_APPLIED]: '1', [api.LS_CHOICE]: 'en-US', 'spa:locale': 'en-US' });
+    assert.deepEqual(Object.keys(plan.set), []);
+    assert.deepEqual(Object.keys(api.planLocaleStorage('menu', { [api.LS_CHOICE]: 'he', 'spa:locale': 'he' }).set), [], 'already Hebrew');
+    assert.deepEqual(Object.keys(api.planLocaleStorage('off', { [api.LS_CHOICE]: 'he', 'spa:locale': 'en-US' }).set), [], 'option off');
+});
+
+test('planLocaleStorage: an install from before the choice was kept records a current Hebrew', () => {
+    const plan = api.planLocaleStorage('menu', { [api.LS_APPLIED]: '1', 'spa:locale': 'he' });
+    assert.equal(JSON.stringify(plan.set), JSON.stringify({ [api.LS_CHOICE]: 'he' }));
+    assert.deepEqual(Object.keys(api.planLocaleStorage('menu', { [api.LS_APPLIED]: '1', 'spa:locale': 'en-US' }).set), [], 'nothing to record');
+});
+
+test('localeOfUpdate reads the language of a picker save only', () => {
+    assert.equal(api.localeOfUpdate('PUT', '{"locale":"he"}'), 'he');
+    assert.equal(api.localeOfUpdate('patch', '{"locale":"en-US"}'), 'en-US');
+    assert.equal(api.localeOfUpdate('PUT', '{"locale":"zh-Hans"}'), 'zh-Hans');
+    assert.equal(api.localeOfUpdate('PUT', '{"locale":"he","full_name":"x"}'), null);
+    assert.equal(api.localeOfUpdate('POST', '{"locale":"he"}'), null);
+    assert.equal(api.localeOfUpdate('PUT', '{"locale":"<script>"}'), null);
+    assert.equal(api.localeOfUpdate('PUT', '{"locale":5}'), null);
+    assert.equal(api.localeOfUpdate('PUT', 'nope'), null);
 });
 
 test('isLocaleOnlyUpdate matches only a locale-only change to Hebrew', () => {
@@ -330,6 +371,37 @@ test('wiring: if reading the profile fails, the refusal reaches the app', async 
     const res = await page.window.fetch('/api/account_profile', { method: 'PUT', body: '{"locale":"he"}' });
     assert.equal(res.status, 400);
     assert.deepEqual(page.calls.map((c) => c.method), ['PUT', 'GET']);
+});
+
+test('wiring: picking Hebrew in the menu is remembered, also when answered in the page', async () => {
+    for (const saveStatus of [400, 200]) {
+        const page = fakePage({ body: '{}', saveStatus });
+        await page.window.fetch('/api/account_profile', { method: 'PUT', body: '{"locale":"he"}' });
+        assert.equal(page.store.get('claude-rtl-patch:hebrew-ui-choice'), 'he', `save answered ${saveStatus}`);
+    }
+});
+
+test('wiring: picking another language is remembered only when the server saved it', async () => {
+    const saved = fakePage({ body: '{}', saveStatus: 200, ls: { 'claude-rtl-patch:hebrew-ui-choice': 'he' } });
+    await saved.window.fetch('/api/account_profile', { method: 'PUT', body: '{"locale":"en-US"}' });
+    assert.equal(saved.store.get('claude-rtl-patch:hebrew-ui-choice'), 'en-US');
+    const failed = fakePage({ body: '{}', saveStatus: 500, ls: { 'claude-rtl-patch:hebrew-ui-choice': 'he' } });
+    await failed.window.fetch('/api/account_profile', { method: 'PUT', body: '{"locale":"en-US"}' });
+    assert.equal(failed.store.get('claude-rtl-patch:hebrew-ui-choice'), 'he');
+    const other = fakePage({ body: '{}', saveStatus: 200 });
+    await other.window.fetch('/api/account_profile', { method: 'PUT', body: '{"locale":"en-US","full_name":"x"}' });
+    assert.equal(other.store.has('claude-rtl-patch:hebrew-ui-choice'), false, 'not a language pick');
+});
+
+test('wiring: after a run without the patch, Hebrew is back before first paint', async () => {
+    const page = fakePage({
+        mode: 'menu', body: JSON.stringify(bootstrap({ locale: 'en-US' })),
+        ls: { 'claude-rtl-patch:hebrew-ui-choice': 'he', 'spa:locale': 'en-US', 'spa:locale-source': 'account' },
+    });
+    assert.equal(page.store.get('spa:locale'), 'he');
+    assert.equal(page.store.get('spa:locale-source'), 'user_choice');
+    const res = await page.window.fetch('/edge-api/bootstrap/abc/app_start');
+    assert.equal((await res.json()).locale, 'he');
 });
 
 test('wiring: no Hebrew catalog on the page: the picker request is left alone', async () => {

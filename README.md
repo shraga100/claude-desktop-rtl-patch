@@ -229,7 +229,7 @@ Claude already ships a complete Hebrew translation of its interface, made by Ant
 
 - **What gets translated:** everything Claude shows inside its window, including the sidebar, settings, dialogs and the Code tab. The whole layout turns right-to-left, unless **C** is on.
 - **What stays English:** the app's own menus (File, Edit, View, ...), the tray menu and a few small native dialogs. Anthropic has no Hebrew translation for those.
-- **Where the choice is kept:** on this computer. Claude's servers do not accept Hebrew as an account language yet, so the website and other devices keep their own language. If they start to, picking Hebrew is saved to your account like any other language.
+- **Where the choice is kept:** on this computer. Claude's servers do not accept Hebrew as an account language yet, so the website and other devices keep their own language. If they start to, picking Hebrew is saved to your account like any other language. Right after a Claude update, Claude runs for a moment without the patch and puts your account's language back; the patch remembers that you picked Hebrew and brings it back the next time Claude opens with the patch. If you picked another language yourself, it stays.
 - **Going back to English:** pick English in the profile menu, under **Language**. In `auto` mode the switch to Hebrew happens once each time you turn the option on, so your later choice is respected. Turning the option off and re-applying also brings English back.
 - **If Anthropic changes things:** if the Hebrew catalog or the language list changes on their side, the option quietly does nothing and Claude stays in English.
 

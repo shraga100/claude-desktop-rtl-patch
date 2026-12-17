@@ -38,23 +38,55 @@
         var LOCALE = HEBREW_LOCALE;
         var LS_APPLIED = 'claude-rtl-patch:hebrew-ui-applied';
         var LS_PREV = 'claude-rtl-patch:hebrew-ui-prev';
+        var LS_CHOICE = 'claude-rtl-patch:hebrew-ui-choice';
         var SPA_LOCALE = 'spa:locale';
         var SPA_SOURCE = 'spa:locale-source';
 
         // ---- pure helpers of this product (unit-tested) ---------------------------
         function normalizeMode(m) { return m === 'auto' || m === 'menu' ? m : 'off'; }
 
+        // The language of a locale-only profile save (the language picker), or null.
+        function localeOfUpdate(method, bodyText) {
+            var m = String(method || '').toUpperCase();
+            if ((m !== 'PUT' && m !== 'PATCH') || typeof bodyText !== 'string') return null;
+            var body;
+            try { body = JSON.parse(bodyText); } catch (e) { return null; }
+            if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+            var keys = Object.keys(body);
+            if (keys.length !== 1 || keys[0] !== 'locale' || typeof body.locale !== 'string') return null;
+            return /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$/.test(body.locale) ? body.locale : null;
+        }
+
         // localStorage writes before claude.ai's first-paint script picks a locale.
         // "auto" switches to Hebrew ONCE per activation (applyId; remembering the
         // previous choice); after that the user's own pick in the language menu is
         // respected, until the option is turned off and on again.
+        //
+        // LS_CHOICE is the last language the user picked while the patch ran (a save
+        // from the picker, or that one "auto" switch). A Hebrew choice lives only in
+        // spa:locale (the server refuses "he"), and a run without the patch -- the
+        // first seconds or minutes after a Claude update, before the watcher patches
+        // it again -- puts the account's language back there. So when the last pick
+        // was Hebrew and spa:locale is not, Hebrew is put back; a user who picked
+        // another language keeps it. Installs from before LS_CHOICE record a current
+        // Hebrew choice the first time.
         function planLocaleStorage(mode, ls, applyId) {
             var id = applyId && String(applyId).indexOf('__') !== 0 ? String(applyId) : '1';
             var plan = { set: {}, remove: [] };
             function get(k) { return ls && typeof ls[k] === 'string' ? ls[k] : null; }
+            if (mode !== 'auto' && mode !== 'menu') return plan;
             if (mode === 'auto' && get(LS_APPLIED) !== id) {
                 plan.set[LS_PREV] = JSON.stringify({ locale: get(SPA_LOCALE), source: get(SPA_SOURCE) });
                 plan.set[LS_APPLIED] = id;
+                plan.set[LS_CHOICE] = LOCALE;
+                plan.set[SPA_LOCALE] = LOCALE;
+                plan.set[SPA_SOURCE] = 'user_choice';
+                return plan;
+            }
+            var choice = get(LS_CHOICE);
+            if (choice === null && get(SPA_LOCALE) === LOCALE) {
+                plan.set[LS_CHOICE] = LOCALE;
+            } else if (choice === LOCALE && get(SPA_LOCALE) !== LOCALE) {
                 plan.set[SPA_LOCALE] = LOCALE;
                 plan.set[SPA_SOURCE] = 'user_choice';
             }
@@ -79,8 +111,8 @@
         }
 
         var api = {
-            LOCALE: LOCALE, LS_APPLIED: LS_APPLIED, LS_PREV: LS_PREV, SPA_LOCALE: SPA_LOCALE, SPA_SOURCE: SPA_SOURCE,
-            normalizeMode: normalizeMode, parseCatalogLocales: parseCatalogLocales, isBootstrapUrl: isBootstrapUrl,
+            LOCALE: LOCALE, LS_APPLIED: LS_APPLIED, LS_PREV: LS_PREV, LS_CHOICE: LS_CHOICE, SPA_LOCALE: SPA_LOCALE, SPA_SOURCE: SPA_SOURCE,
+            normalizeMode: normalizeMode, localeOfUpdate: localeOfUpdate, parseCatalogLocales: parseCatalogLocales, isBootstrapUrl: isBootstrapUrl,
             isReleasedList: isReleasedList, addLocaleToFeatures: addLocaleToFeatures, findFeatures: findFeatures,
             rewriteBootstrapText: rewriteBootstrapText, planLocaleStorage: planLocaleStorage, ltrLayoutCss: ltrLayoutCss,
             isProfileUrl: isProfileUrl, isLocaleOnlyUpdate: isLocaleOnlyUpdate, profileWithLocale: profileWithLocale
@@ -134,6 +166,7 @@
             if (store) {
                 var plan = planLocaleStorage(mode, {
                     'claude-rtl-patch:hebrew-ui-applied': lsGet(LS_APPLIED),
+                    'claude-rtl-patch:hebrew-ui-choice': lsGet(LS_CHOICE),
                     'spa:locale': lsGet(SPA_LOCALE), 'spa:locale-source': lsGet(SPA_SOURCE)
                 }, cfg.applyId);
                 Object.keys(plan.set).forEach(function (k) { store.setItem(k, plan.set[k]); });
@@ -213,14 +246,26 @@
             });
         }
 
+        // A language the picker saved successfully becomes the user's last pick.
+        function rememberPick(locale) {
+            return function (res) {
+                try { if (res && res.ok && store) store.setItem(LS_CHOICE, locale); } catch (_) {}
+                return res;
+            };
+        }
+
         var wrapped = function fetch(input, init) {
+            var picked = null;
             try {
-                if (init && typeof init.body === 'string' && isLocaleOnlyUpdate(reqMethod(input, init), init.body) &&
-                        isProfileUrl(reqUrl(input), location.href) && hebrewAvailable()) {
-                    return answerLocaleUpdate(this, arguments, reqUrl(input), init);
+                if (init && typeof init.body === 'string' && isProfileUrl(reqUrl(input), location.href)) {
+                    picked = localeOfUpdate(reqMethod(input, init), init.body);
+                }
+                if (picked && isLocaleOnlyUpdate(reqMethod(input, init), init.body) && hebrewAvailable()) {
+                    return answerLocaleUpdate(this, arguments, reqUrl(input), init).then(rememberPick(picked));
                 }
             } catch (_) {}
             var p = nativeFetch.apply(this, arguments);
+            try { if (picked) return p.then(rememberPick(picked)); } catch (_) {}
             try {
                 if (reqMethod(input, init) === 'GET' && isBootstrapUrl(reqUrl(input), location.href)) {
                     return p.then(patchResponse);
