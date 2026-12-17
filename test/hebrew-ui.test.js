@@ -289,7 +289,7 @@ test('injected renderer payload unlocks Hebrew in the main world of a claude.ai 
 
 const PROFILE = { uuid: 'acc', full_name: 'Test', locale: 'en-US' };
 
-function fakePage({ host = 'claude.ai', mode = 'menu', ls = {}, body, catalogs = 'de-DE:a.b,he:c.d', top = true, profileStatus = 200, saveStatus = 400 } = {}) {
+function fakePage({ host = 'claude.ai', mode = 'menu', locale, ls = {}, body, catalogs = 'de-DE:a.b,he:c.d,ar:e.f', top = true, profileStatus = 200, saveStatus = 400 } = {}) {
     const store = new Map(Object.entries(ls));
     const calls = [];
     const window = {};
@@ -313,9 +313,48 @@ function fakePage({ host = 'claude.ai', mode = 'menu', ls = {}, body, catalogs =
     const document = { querySelector: () => ({ getAttribute: () => catalogs }) };
     const location = { hostname: host, href: `https://${host}/new` };
     const fn = loadFn({ window, document, location });
-    fn({ mode });
+    fn({ mode, locale });
     return { window, store, calls };
 }
+
+// --- Arabic (cfg.locale 'ar', -AssistLanguage / the patcher window) ---------------
+
+test('arabic: the locale is Hebrew unless cfg.locale is "ar"', () => {
+    assert.equal(api.LOCALE, 'he');
+    assert.equal(loadFn()({ exportOnly: true, locale: 'ar' }).LOCALE, 'ar');
+    assert.equal(loadFn()({ exportOnly: true, locale: 'fr' }).LOCALE, 'he');
+    assert.match(loadFn()({ exportOnly: true, locale: 'ar' }).ltrLayoutCss(), /:root:lang\(ar\) /);
+});
+
+test('arabic: menu mode adds "ar" (not "he") to the released list', async () => {
+    const page = fakePage({ locale: 'ar', body: JSON.stringify(bootstrap()) });
+    const res = await page.window.fetch('/edge-api/bootstrap/abc/app_start');
+    assert.deepEqual(releasedOf(await res.json()), [...BASE, 'ar']);
+});
+
+test('arabic: auto mode picks Arabic, and a refused Arabic save is answered in the page', async () => {
+    const page = fakePage({ mode: 'auto', locale: 'ar', ls: { 'spa:locale': 'en-US' }, body: JSON.stringify(bootstrap({ locale: 'en-US' })) });
+    assert.equal(page.store.get('spa:locale'), 'ar');
+    const boot = await page.window.fetch('/edge-api/bootstrap/abc/app_start');
+    assert.equal((await boot.json()).locale, 'ar');
+    const res = await page.window.fetch('/api/account_profile', { method: 'PUT', body: '{"locale":"ar"}' });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).locale, 'ar');
+    assert.equal(page.store.get('claude-rtl-patch:hebrew-ui-choice'), 'ar');
+    // A Hebrew save is not answered while the option is Arabic.
+    const he = await page.window.fetch('/api/account_profile', { method: 'PUT', body: '{"locale":"he"}' });
+    assert.equal(he.status, 400);
+});
+
+test('arabic: no Arabic catalog on the page: nothing changes', async () => {
+    const page = fakePage({ locale: 'ar', catalogs: 'de-DE:a.b,he:c.d', body: JSON.stringify(bootstrap()) });
+    const res = await page.window.fetch('/edge-api/bootstrap/abc/app_start');
+    assert.deepEqual(releasedOf(await res.json()), BASE);
+});
+
+test('patch.ps1 replaces the locale placeholder with the language of options E and F', () => {
+    assert.ok(PATCH.includes(`.Replace("'__HEBREW_UI_LOCALE__'", "'$AssistLang'")`));
+});
 
 test('wiring: menu mode rewrites the bootstrap fetch on claude.ai', async () => {
     const page = fakePage({ body: JSON.stringify(bootstrap()) });

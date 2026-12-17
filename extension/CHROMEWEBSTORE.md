@@ -175,6 +175,7 @@ Notes for the reviewer: to set text direction, the extension looks at the letter
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 1.4.0 | 2026-12-18 | New: Arabic interface. A language choice in the popup (עברית / العربية) unlocks Anthropic's official Arabic translation of claude.ai the same way as Hebrew (full catalog, refused by the server as an account language, right to left). With no choice, an Arabic browser gets Arabic and every other browser Hebrew. No new permissions. | Ready to upload |
 | 1.3.0 | 2026-12-13 | Hebrew shows right after installation: claude.ai tabs that were already open reload once by themselves. Adds a service worker and `host_permissions` for claude.ai (the same site the content scripts already run on, so no new warning). Direction fix: a Hebrew list item full of module or file names (mod_aac, MP3) no longer counts as English, source chips ("github") no longer vote, and a list split evenly follows the heading above it, so such lists show right to left. Fix: claude.ai now sends its feature flags already evaluated (`value` instead of `defaultValue`), so Hebrew had dropped out of Claude's language picker and the account language was no longer overridden; both work again. | Ready to upload |
 | 1.2.0 | 2026-12-13 | New: a font for Hebrew letters (bundled Heebo or any installed font), picked in the popup and turned on in Claude's own appearance settings. Off by default. No new permissions; one bundled font file is now readable by claude.ai. | Published (live 2026-12-13) |
 | 1.1.0 | 2026-12-13 | New: text direction fix in conversations. Hebrew paragraphs, lists and tables that open with an English word are shown right to left, with a switch in the popup (on by default). New name, in Hebrew only: ממשק עברי לקלוד. No new permissions. | Published as part of 1.2.0 |
@@ -186,7 +187,8 @@ Notes for the reviewer: to set text direction, the extension looks at the letter
 ### Known Issues / Limitations
 - **Trademark:** the name uses "קלוד" (Claude) descriptively ("Hebrew interface for Claude"), and every image and both descriptions say the extension is unofficial and not affiliated with Anthropic. If a reviewer objects, a fallback name is "ממשק עברי לעוזר ה-AI".
 - **Depends on claude.ai internals.** If Anthropic changes the startup response, the extension does nothing and the site stays in English (no errors, no broken page). If Anthropic releases Hebrew officially, the extension becomes unnecessary and harmless.
-- The server does not accept Hebrew as the account language, so the choice is per browser.
+- The server does not accept Hebrew or Arabic as the account language (checked 2026-12-18: `he`, `he-IL`, `iw`, `ar`, `ar-SA`, `ar-EG` all return 400), so the choice is per browser.
+- Arabic (1.4.0): only the interface language is Arabic. The popup and the store listing are still in Hebrew, with the language choice labelled in both languages.
 - The direction fix corrects only Hebrew that claude.ai shows left to right. The message box keeps claude.ai's own per-line direction (see `docs/rtl-comparison.md`).
 
 ### Packaging

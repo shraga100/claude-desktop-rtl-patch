@@ -18,7 +18,16 @@ const KNOWN_FONTS = [
   'Secular One', 'Segoe UI', 'Tahoma', 'Times New Roman', 'Varela Round',
 ];
 
+const LOCALES = ['he', 'ar'];
+const LOCALE_STATUS = {
+  he: 'נשמר. הממשק שנפתח הוא העברי.',
+  ar: 'تم الحفظ. الواجهة التي تُفتح هي العربية.',
+};
+// Same default as the bridge: Arabic for an Arabic browser, else Hebrew.
+const defaultLocale = () => (/^ar\b/i.test(navigator.language || '') ? 'ar' : 'he');
+
 const radios = [...document.querySelectorAll('input[name="mode"]')];
+const localeSelect = document.getElementById('locale');
 const rtlFix = document.getElementById('rtl-fix');
 const fontSelect = document.getElementById('font');
 const fontName = document.getElementById('font-name');
@@ -71,7 +80,8 @@ async function saveFont(font) {
 
 async function init() {
   try {
-    const { mode, rtlFix: fix, font } = await chrome.storage.local.get(['mode', 'rtlFix', 'font']);
+    const { mode, rtlFix: fix, font, locale } = await chrome.storage.local.get(['mode', 'rtlFix', 'font', 'locale']);
+    localeSelect.value = LOCALES.includes(locale) ? locale : defaultLocale();
     const current = MODES.includes(mode) ? mode : DEFAULT_MODE;
     for (const r of radios) r.checked = r.value === current;
     rtlFix.checked = fix !== false;
@@ -94,6 +104,16 @@ for (const r of radios) {
     }
   });
 }
+
+localeSelect.addEventListener('change', async () => {
+  try {
+    await chrome.storage.local.set({ locale: localeSelect.value });
+    status.textContent = LOCALE_STATUS[localeSelect.value] || '';
+  } catch (err) {
+    status.textContent = 'השמירה נכשלה.';
+    console.error(err);
+  }
+});
 
 rtlFix.addEventListener('change', async () => {
   try {

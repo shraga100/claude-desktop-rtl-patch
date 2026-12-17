@@ -28,6 +28,8 @@
   "Browser fingerprint preload skipped: {0}": "קובץ העזר של מניעת החסימות לא נכתב: {0}",
   "Browser fingerprint preload removed.": "קובץ העזר של מניעת החסימות הוסר.",
   "Could not remove {0}: {1}": "אי אפשר היה להסיר את {0}: {1}",
+  "Language of options E and F set to '{0}' and persisted for future re-patches.": "שפת האפשרויות E ו-F הוגדרה ל-{0} ונשמרה גם להחלות הבאות.",
+  "Ignoring -AssistLanguage '{0}': must be he, ar or auto.": "המערכת מתעלמת מהערך {0} של AssistLanguage. הערכים האפשריים: he, ar או auto.",
   "RTL text fix set to '{0}' and persisted for future re-patches.": "כיוון הטקסט הוגדר ל-{0} ונשמר גם להחלות הבאות.",
   "Ignoring -Rtl '{0}': must be 'on' or 'off'.": "המערכת מתעלמת מהערך {0} של Rtl. הערכים האפשריים: on או off.",
   "English app locale disabled; persisted config cleared.": "פריסת החלון משמאל לימין כובתה, וההגדרה השמורה נמחקה.",

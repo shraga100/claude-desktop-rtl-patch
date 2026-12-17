@@ -32,6 +32,8 @@
   const LS_MODE = 'claude-hebrew-unlock:mode';
   const LS_APPLIED = 'claude-hebrew-unlock:applied';
   const LS_PREV = 'claude-hebrew-unlock:prev';
+  const LS_LOCALE = 'claude-hebrew-unlock:locale';
+  const LOCALES = ['he', 'ar'];
   // Keys that belong to claude.ai itself.
   const SPA_LOCALE = 'spa:locale';
   const SPA_LOCALE_SOURCE = 'spa:locale-source';
@@ -39,6 +41,10 @@
   // ---------------------------------------------------------------------------
   // 1. Pure helpers
   // ---------------------------------------------------------------------------
+
+  function normalizeLocale(value) {
+    return LOCALES.includes(value) ? value : TARGET_LOCALE;
+  }
 
   function normalizeMode(value) {
     return MODES.includes(value) ? value : DEFAULT_MODE;
@@ -107,7 +113,7 @@
   }
 
   const api = {
-    TARGET_LOCALE, MODES, DEFAULT_MODE, LS_MODE, LS_APPLIED, LS_PREV, SPA_LOCALE, SPA_LOCALE_SOURCE,
+    TARGET_LOCALE, MODES, DEFAULT_MODE, LS_MODE, LS_LOCALE, LOCALES, normalizeLocale, LS_APPLIED, LS_PREV, SPA_LOCALE, SPA_LOCALE_SOURCE,
     normalizeMode, parseCatalogLocales, isBootstrapUrl, isReleasedList, addLocaleToFeatures,
     findFeatures, rewriteBootstrapText, planLocaleStorage,
     isProfileUrl, isLocaleOnlyUpdate, profileWithLocale, shouldForceAccountLocale,
@@ -142,6 +148,10 @@
     }
   }
 
+  // The interface language to unlock, mirrored by the bridge from the popup:
+  // 'he' (default) or 'ar'. Both have a full official catalog and are RTL.
+  const ACTIVE_LOCALE = normalizeLocale(lsGet(LS_LOCALE));
+
   function currentMode() {
     return normalizeMode(lsGet(LS_MODE));
   }
@@ -151,7 +161,7 @@
     if (storage) {
       const snapshot = {};
       for (const k of [LS_APPLIED, LS_PREV, SPA_LOCALE, SPA_LOCALE_SOURCE]) snapshot[k] = lsGet(k);
-      const plan = planLocaleStorage(currentMode(), snapshot, TARGET_LOCALE);
+      const plan = planLocaleStorage(currentMode(), snapshot, ACTIVE_LOCALE);
       for (const [k, v] of Object.entries(plan.set)) storage.setItem(k, v);
       for (const k of plan.remove) storage.removeItem(k);
     }
@@ -174,10 +184,10 @@
     if (mode === 'off') return { text, changed: false, reason: 'off' };
     const cats = catalogLocales();
     const result = rewriteBootstrapText(text, {
-      locale: TARGET_LOCALE,
+      locale: ACTIVE_LOCALE,
       catalogLocales: cats || undefined,
       forceAccountLocale: shouldForceAccountLocale(
-        mode, lsGet(SPA_LOCALE), lsGet(SPA_LOCALE_SOURCE), TARGET_LOCALE),
+        mode, lsGet(SPA_LOCALE), lsGet(SPA_LOCALE_SOURCE), ACTIVE_LOCALE),
     });
     if (result.reason === 'no-catalog' && lsGet(LS_APPLIED) === '1') {
       // Anthropic removed the Hebrew catalog: give the user's old choice back.
@@ -185,7 +195,7 @@
         const plan = planLocaleStorage('off', {
           [LS_APPLIED]: '1', [LS_PREV]: lsGet(LS_PREV),
           [SPA_LOCALE]: lsGet(SPA_LOCALE), [SPA_LOCALE_SOURCE]: lsGet(SPA_LOCALE_SOURCE),
-        }, TARGET_LOCALE);
+        }, ACTIVE_LOCALE);
         for (const [k, v] of Object.entries(plan.set)) storage.setItem(k, v);
         for (const k of plan.remove) storage.removeItem(k);
       } catch {
@@ -248,7 +258,7 @@
 
   function hebrewAvailable() {
     const cats = catalogLocales();
-    return cats === null || cats.includes(TARGET_LOCALE);
+    return cats === null || cats.includes(ACTIVE_LOCALE);
   }
 
   /** Answers the picker's "save Hebrew" request locally; see isLocaleOnlyUpdate. */
@@ -262,7 +272,7 @@
         credentials: init.credentials || 'same-origin',
       });
       if (res.ok) {
-        const text = profileWithLocale(await res.text(), TARGET_LOCALE);
+        const text = profileWithLocale(await res.text(), ACTIVE_LOCALE);
         if (text !== null) {
           return new Response(text, { status: 200, headers: { 'content-type': 'application/json' } });
         }
@@ -276,7 +286,7 @@
   const wrappedFetch = function fetch(input, init) {
     try {
       if (init && typeof init.body === 'string' && currentMode() !== 'off' &&
-          isLocaleOnlyUpdate(requestMethod(input, init), init.body, TARGET_LOCALE) &&
+          isLocaleOnlyUpdate(requestMethod(input, init), init.body, ACTIVE_LOCALE) &&
           isProfileUrl(requestUrl(input), location.href) && hebrewAvailable()) {
         return answerLocaleUpdate(this, arguments, requestUrl(input), init);
       }
@@ -365,9 +375,9 @@
               if (value && typeof value === 'object' && currentMode() !== 'off') {
                 const features = findFeatures(value);
                 const cats = catalogLocales();
-                if (!cats || cats.includes(TARGET_LOCALE)) {
-                  addLocaleToFeatures(features, TARGET_LOCALE);
-                  if (currentMode() === 'auto' && typeof value.locale === 'string') value.locale = TARGET_LOCALE;
+                if (!cats || cats.includes(ACTIVE_LOCALE)) {
+                  addLocaleToFeatures(features, ACTIVE_LOCALE);
+                  if (currentMode() === 'auto' && typeof value.locale === 'string') value.locale = ACTIVE_LOCALE;
                 }
               }
               return value;

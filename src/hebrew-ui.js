@@ -1,4 +1,5 @@
-// Hebrew interface (optional, -HebrewUi menu|auto).
+// Hebrew (or Arabic) interface (optional, -HebrewUi menu|auto; the language comes
+// from -AssistLanguage or the patcher window: cfg.locale 'he' or 'ar').
 // claude.ai already ships Anthropic's own Hebrew UI catalog (/i18n/s/he.json) and
 // lists "he" as an RTL locale; only the language picker leaves it out. The picker
 // offers the base locales plus GrowthBook dynamic config "witty_scone_main"
@@ -35,7 +36,9 @@
         // function, because the function is serialized into the page.
         /*__HEBREW_UI_SHARED__*/
 
-        var LOCALE = HEBREW_LOCALE;
+        // The interface language to unlock: 'he' (default) or 'ar'. Arabic has its own
+        // full catalog too, is refused by the server the same way, and is RTL as well.
+        var LOCALE = cfg && cfg.locale === 'ar' ? 'ar' : HEBREW_LOCALE;
         var LS_APPLIED = 'claude-rtl-patch:hebrew-ui-applied';
         var LS_PREV = 'claude-rtl-patch:hebrew-ui-prev';
         var LS_CHOICE = 'claude-rtl-patch:hebrew-ui-choice';
@@ -98,7 +101,7 @@
         // chats, editors and code are left alone. A first, low-priority layer, so
         // Claude's own alignment (centered text, for example) still wins.
         function ltrLayoutCss() {
-            var H = ':root:lang(he) ';
+            var H = ':root:lang(' + LOCALE + ') ';
             var SKIP = ':not([dir],[dir] *,[contenteditable],[contenteditable] *,pre,pre *,code,kbd,kbd *,svg,svg *,.katex,.katex *,.whitespace-pre)';
             return '@layer claude-rtl-ltr-layout{' +
                 H + 'body{text-align:left}' +
@@ -182,7 +185,7 @@
         }
 
         function rewrite(text) {
-            return rewriteBootstrapText(text, { catalogLocales: catalogs(), forceAccountLocale: lsGet(SPA_LOCALE) === LOCALE });
+            return rewriteBootstrapText(text, { locale: LOCALE, catalogLocales: catalogs(), forceAccountLocale: lsGet(SPA_LOCALE) === LOCALE });
         }
 
         var nativeFetch = window.fetch;
@@ -238,7 +241,7 @@
                     return nativeFetch.call(self, url, { method: 'GET', headers: h, credentials: init.credentials || 'same-origin' })
                         .then(function (res) { return res.ok ? res.text() : null; })
                         .then(function (text) {
-                            var body = text === null ? null : profileWithLocale(text);
+                            var body = text === null ? null : profileWithLocale(text, LOCALE);
                             return body === null ? refused
                                 : new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
                         }).catch(keep);
@@ -260,7 +263,7 @@
                 if (init && typeof init.body === 'string' && isProfileUrl(reqUrl(input), location.href)) {
                     picked = localeOfUpdate(reqMethod(input, init), init.body);
                 }
-                if (picked && isLocaleOnlyUpdate(reqMethod(input, init), init.body) && hebrewAvailable()) {
+                if (picked && isLocaleOnlyUpdate(reqMethod(input, init), init.body, LOCALE) && hebrewAvailable()) {
                     return answerLocaleUpdate(this, arguments, reqUrl(input), init).then(rememberPick(picked));
                 }
             } catch (_) {}
@@ -286,7 +289,7 @@
         if (window.__claudeRtlHebrewUiPreload) return; // once per window, like the RTL payload
         window.__claudeRtlHebrewUiPreload = true;
         if (window.top !== window || location.hostname !== 'claude.ai') return;
-        var cfg = { mode: '__HEBREW_UI_MODE__', keepLtr: '__HEBREW_UI_KEEP_LTR__' === 'on', applyId: '__HEBREW_UI_APPLY_ID__' };
+        var cfg = { mode: '__HEBREW_UI_MODE__', locale: '__HEBREW_UI_LOCALE__', keepLtr: '__HEBREW_UI_KEEP_LTR__' === 'on', applyId: '__HEBREW_UI_APPLY_ID__' };
         if (cfg.mode.indexOf('__') === 0) return; // unreplaced placeholder: stay off
         var electron = require('electron');
         if (process.contextIsolated === false) { claudeHebrewUi(cfg); return; }
