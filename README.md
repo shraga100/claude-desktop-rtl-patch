@@ -77,7 +77,7 @@ A UAC prompt will appear. Click **Yes** to grant administrator privileges. The p
 
 ## 🎛️ Options
 
-The patcher opens a window, in English or Hebrew (switch at the top). It shows your Claude version and whether the patch is applied, and you turn on what you want and click **Apply the patch**. The three main options are the big squares; the rest are under **More options**. **Show the log** opens a live log of the run.
+The patcher opens a window, in English, Arabic or Hebrew (switch at the top). It shows your Claude version and whether the patch is applied, and you turn on what you want and click **Apply the patch**. The three main options are the big squares; the rest are under **More options**. **Show the log** opens a live log of the run.
 
 ![The patcher window](docs/images/patcher-window-en.png)
 

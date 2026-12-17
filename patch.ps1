@@ -5426,7 +5426,7 @@ function Install-PatchCore {
         }
         $RendererInjection = ''
         if ($RtlState -eq 'on' -or $FontCfg.Name) {
-            $bannerLang = Get-GuiLanguage
+            $bannerLang = Get-BannerLanguage
             $RendererInjection = $RTL_INJECTION_CODE.Replace('__RTL_CUSTOM_FONT__', $FontCfg.Name).Replace('__RTL_CUSTOM_FONT_SCOPE__', $FontCfg.Scope).Replace('__RTL_CUSTOM_FONT_PLACEMENT__', $FontCfg.Placement).Replace("'__RTL_TEXT_MODE__'", "'$RtlState'").Replace("'__BANNER_LANG__'", "'$bannerLang'")
         }
 
@@ -8489,6 +8489,19 @@ function Get-GuiLanguage {
     if ($norm -in 'he', 'iw', 'hebrew') { return 'he' }
     if ($norm -in 'ar', 'arabic') { return 'ar' }
     return 'en'
+}
+
+# The welcome banner inside Claude: the window language once one was chosen (or
+# passed with -GuiLanguage); with no choice it stays Hebrew, as it always was, and
+# is Arabic only on Arabic Windows. Many Hebrew users run English Windows.
+function Get-BannerLanguage {
+    $chosen = $script:GuiLanguage
+    if (-not $chosen) {
+        try { $chosen = (Get-ItemProperty -Path $script:GuiPrefKey -Name 'GuiLanguage' -ErrorAction Stop).GuiLanguage } catch { }
+    }
+    if ($chosen) { return Get-GuiLanguage }
+    if ([Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'ar') { return 'ar' }
+    return 'he'
 }
 
 function Save-GuiLanguage([string]$Lang) {

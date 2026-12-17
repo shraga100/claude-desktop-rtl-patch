@@ -473,6 +473,18 @@ $arKeys = @($strings.ar.PSObject.Properties.Name | Sort-Object)
 Assert ($enKeys.Count -gt 40 -and (($enKeys -join ',') -eq ($heKeys -join ',')) -and (($enKeys -join ',') -eq ($arKeys -join ','))) "strings: English, Hebrew and Arabic have the same $($enKeys.Count) keys"
 Assert ($strings.he.apply -match '[\u0590-\u05FF]') 'strings: the Hebrew text is decoded from its \u escapes'
 Assert ($strings.ar.apply -match '[\u0600-\u06FF]') 'strings: the Arabic text is decoded from its \u escapes'
+
+# Welcome banner language: the chosen window language, else Hebrew (Arabic only on Arabic Windows).
+foreach ($n in 'Get-GuiLanguage', 'Get-BannerLanguage') { Import-PatchFunction $n }
+$savedPrefKey = $script:GuiPrefKey; $savedGuiLang = $script:GuiLanguage
+$script:GuiPrefKey = 'HKCU:\Software\ClaudeRtlPatchCheck-' + [guid]::NewGuid().ToString('N')
+$script:GuiLanguage = $null
+$noChoice = if ([Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'ar') { 'ar' } else { 'he' }
+Assert ((Get-BannerLanguage) -eq $noChoice) "banner: with no window language chosen it is '$noChoice'"
+$script:GuiLanguage = 'en'; Assert ((Get-BannerLanguage) -eq 'en') 'banner: follows a chosen English window'
+$script:GuiLanguage = 'ar'; Assert ((Get-BannerLanguage) -eq 'ar') 'banner: follows a chosen Arabic window'
+$script:GuiLanguage = 'he'; Assert ((Get-BannerLanguage) -eq 'he') 'banner: follows a chosen Hebrew window'
+$script:GuiPrefKey = $savedPrefKey; $script:GuiLanguage = $savedGuiLang
 $guiCode = $PatcherGuiScript.ToString()
 $used = @([regex]::Matches($guiCode, "\bT '([A-Za-z]+)'") | ForEach-Object { $_.Groups[1].Value }) +
         @([regex]::Matches($guiCode, "= '([a-z][A-Za-z]+)'") | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -cmatch '[A-Z]' }) +
