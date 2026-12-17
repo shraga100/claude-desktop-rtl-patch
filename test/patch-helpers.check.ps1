@@ -342,9 +342,50 @@ try {
     Assert ($pt -match '(?s)\{ \$null = Install-Patch \}\s*\r?\n\s*\} catch \{.*?Register-AutoPatchFailure \$_\.Exception\.Message') 'auto-mode catch records pre-transaction failures'
     Assert ($pt -match '(?s)Patch state recorded at.*?Clear-AutoPatchFailure') 'a recorded patch state clears the failure record'
 
+    # --- the watcher closes Claude only right after it starts ----------------------
+    function Test-WatcherFreshStart([string]$watcherText) {
+        $wAst = [System.Management.Automation.Language.Parser]::ParseInput($watcherText, [ref]$null, [ref]$null)
+        foreach ($name in 'Get-ClaudeUptime', 'Test-AndPatch') {
+            $fn = $wAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+            if (-not $fn) { Assert $false "watcher: $name found"; return }
+            . ([ScriptBlock]::Create($fn.Extent.Text))
+        }
+        $limit = [regex]::Match($watcherText, '(?m)^\$freshStartSeconds = (\d+)')
+        Assert ($limit.Success -and [int]$limit.Groups[1].Value -eq 60) 'watcher: a Claude open for over 60 s is not closed'
+        $freshStartSeconds = 60
+        $newExe = 'C:\Program Files\WindowsApps\Claude_2.0.0.0_x64__pzs8sxrjxfjjc\app\claude.exe'
+        $oldExe = 'C:\Program Files\WindowsApps\Claude_1.0.0.0_x64__pzs8sxrjxfjjc\app\claude.exe'
+        function Get-VerFromPath($p) { if ($p -like '*Claude_2.0*') { [Version]'2.0' } else { [Version]'1.0' } }
+        function Get-PatchedVer { [Version]'1.0' }
+        function Write-WLog($m) { $script:WLog += $m }
+        function Invoke-AutoPatch($newVer, $exePath) { $script:Patched++ }
+        function Get-Process { [CmdletBinding()] param($Name) $script:FakeProcs }
+        function Proc($path, $ageSeconds) {
+            [pscustomobject]@{ Path = $path; StartTime = $(if ($null -ne $ageSeconds) { (Get-Date).AddSeconds(-$ageSeconds) } else { $null }) }
+        }
+        function Run([object[]]$procs, [string]$exe = $newExe) {
+            $script:FakeProcs = $procs; $script:Patched = 0; $script:WLog = @(); $deferredVersions = @{}
+            Test-AndPatch $exe
+            return $script:Patched
+        }
+        Assert ((Run @((Proc $newExe 10), (Proc $newExe 2))) -eq 1) 'watcher: Claude started 10 s ago -> re-patched'
+        Assert ((Run @((Proc $newExe 600), (Proc $newExe 2))) -eq 0) 'watcher: a helper started now under a Claude open 10 min -> not closed'
+        Assert (@($script:WLog | Where-Object { $_ -like '*not closing it*' }).Count -eq 1) 'watcher: ... and says so in the log'
+        $script:FakeProcs = @((Proc $newExe 600)); $script:WLog = @(); $deferredVersions = @{}
+        Test-AndPatch $newExe; Test-AndPatch $newExe; Test-AndPatch $newExe
+        Assert (@($script:WLog).Count -eq 1) 'watcher: a deferred version is logged once, not on every helper process'
+        Assert ((Run @((Proc $oldExe 600), (Proc $newExe 5))) -eq 1) "watcher: an old version's process does not count toward the new one's age"
+        Assert ((Run @((Proc $newExe $null))) -eq 1) 'watcher: no readable start time -> re-patched as before'
+        Assert ((Run @((Proc $oldExe 5)) $oldExe) -eq 0) 'watcher: the patched version is left alone'
+    }
+
     $wm = [regex]::Match([IO.File]::ReadAllText($patchPath), "(?s)\`$watcherBody = @'\r?\n(.*?)\r?\n'@")
     Assert $wm.Success 'watcher body found in patch.ps1'
-    if ($wm.Success) { Test-WatcherThrottle $wm.Groups[1].Value 'watcher in patch.ps1' }
+    if ($wm.Success) { Test-WatcherThrottle $wm.Groups[1].Value 'watcher in patch.ps1'; Test-WatcherFreshStart $wm.Groups[1].Value }
+
+    $taskFn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Install-AutoUpdateTask' }, $true)
+    Assert ($taskFn -and $taskFn.Extent.Text -match '\$trigger\.Repetition = \(New-ScheduledTaskTrigger -Once -At \(Get-Date\) `\s*-RepetitionInterval \(New-TimeSpan -Minutes 15\)\)\.Repetition') 'task: the logon trigger repeats every 15 min'
+    Assert ($taskFn -and $taskFn.Extent.Text -match '-MultipleInstances IgnoreNew') 'task: a repeat while the watcher runs starts nothing'
     $installed = Join-Path $env:ProgramData 'ClaudeRtlPatch\watcher.ps1'
     if ($savedLocal -and (Test-Path -LiteralPath $installed)) {
         Test-WatcherThrottle ([IO.File]::ReadAllText($installed)) 'installed watcher.ps1'

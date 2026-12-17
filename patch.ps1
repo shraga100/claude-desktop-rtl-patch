@@ -5062,13 +5062,41 @@ function Invoke-AutoPatch($newVer, $exePath) {
     }
 }
 
+# Seconds since Claude started: its oldest process from this exe (the main one; the
+# rest are its helpers). $null when no start time can be read.
+function Get-ClaudeUptime($exePath) {
+    try {
+        $first = Get-Process -Name claude -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and $_.Path -ieq $exePath -and $_.StartTime } |
+            Sort-Object StartTime | Select-Object -First 1
+        if ($first) { return ((Get-Date) - $first.StartTime).TotalSeconds }
+    } catch {}
+    return $null
+}
+
+# Re-patching closes Claude, so it happens only right after Claude starts. A Claude
+# that has been open longer is left alone and patched at its next start: a watcher
+# that started late (the task restarts a dead one every 15 min) or a helper process
+# that starts mid-session must never close Claude under someone working in it.
+$freshStartSeconds = 60
+$deferredVersions = @{}
+
 function Test-AndPatch($exePath) {
     if (-not $exePath) { return }
     $newVer = Get-VerFromPath $exePath
     if (-not $newVer) { return }
     $patchedVer = Get-PatchedVer
     if (-not $patchedVer) { Write-WLog "No state file; ignoring v$newVer"; return }
-    if ($newVer -gt $patchedVer) { Invoke-AutoPatch -newVer $newVer -exePath $exePath }
+    if ($newVer -le $patchedVer) { return }
+    $uptime = Get-ClaudeUptime $exePath
+    if ($null -ne $uptime -and $uptime -gt $freshStartSeconds) {
+        if (-not $deferredVersions.ContainsKey("$newVer")) {
+            $deferredVersions["$newVer"] = $true
+            Write-WLog "Claude v$newVer has been open for $([int]$uptime)s; not closing it. The patch is re-applied at its next start."
+        }
+        return
+    }
+    Invoke-AutoPatch -newVer $newVer -exePath $exePath
 }
 
 Write-WLog "Watcher started (PID $PID, user $env:USERNAME)"
@@ -5160,6 +5188,15 @@ function Install-AutoUpdateTask {
         $action    = New-ScheduledTaskAction -Execute 'powershell.exe' `
             -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$watcherPath`""
         $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $userName
+        # Repeats every 15 min for the whole session: with IgnoreNew a repeat is a
+        # no-op while the watcher runs, and a watcher that died (#42: killed at logon,
+        # nothing restarted it) is back within 15 min instead of at the next logon.
+        # -AtLogOn has no -RepetitionInterval; an empty Duration means indefinitely.
+        # Only this registration sets it (a manual or window run), never an auto
+        # re-patch: re-registering from inside the task's own running instance is
+        # unverified (PR #44).
+        $trigger.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) `
+            -RepetitionInterval (New-TimeSpan -Minutes 15)).Repetition
         $settings  = New-ScheduledTaskSettingsSet `
             -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
             -MultipleInstances IgnoreNew -StartWhenAvailable `
