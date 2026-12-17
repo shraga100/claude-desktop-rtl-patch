@@ -34,6 +34,12 @@ param(
 
 # Env-var fallback for `irm | iex` invocations where param binding is not possible.
 if (-not $Auto -and $env:CLAUDE_RTL_AUTO -eq '1') { $Auto = $true }
+# Set only by the watcher, for a Claude update found while Claude was already in use:
+# the normal window opens without taking the focus and says so; nothing runs until
+# the user clicks Apply. Holds the new version.
+$script:UpdateNotice = $null
+if (-not $Auto -and "$env:CLAUDE_RTL_UPDATE_NOTICE" -match '^\d+(\.\d+){1,3}$') { $script:UpdateNotice = $env:CLAUDE_RTL_UPDATE_NOTICE }
+Remove-Item Env:CLAUDE_RTL_UPDATE_NOTICE -ErrorAction SilentlyContinue
 if (-not $CustomFont -and $env:CLAUDE_RTL_CUSTOM_FONT) { $CustomFont = $env:CLAUDE_RTL_CUSTOM_FONT }
 if (-not $CustomFont -and $env:CLAUDE_RTL_ARABIC_FONT) { $CustomFont = $env:CLAUDE_RTL_ARABIC_FONT }
 if (-not $CustomFontScope -and $env:CLAUDE_RTL_CUSTOM_FONT_SCOPE) { $CustomFontScope = $env:CLAUDE_RTL_CUSTOM_FONT_SCOPE }
@@ -4961,8 +4967,12 @@ function Get-PinnedRsa {
     }
 }
 
-function Invoke-AutoPatch($newVer, $exePath) {
+# -NoticeOnly: Claude is in use, so nothing is closed. The verified patch.ps1 opens
+# the normal window, not focused, saying a new version is waiting; the user applies
+# it from there or it is applied at Claude's next start.
+function Invoke-AutoPatch($newVer, $exePath, [switch]$NoticeOnly) {
     # Throttle: skip if we acted in the last 90s (avoids loops on Electron startup).
+    # Also honors a pause after repeated failures (a future time in the file).
     if (Test-Path $lastActionFile) {
         try {
             $last = [DateTime]::Parse((Get-Content $lastActionFile -Raw))
@@ -4972,7 +4982,8 @@ function Invoke-AutoPatch($newVer, $exePath) {
             }
         } catch {}
     }
-    (Get-Date).ToString('o') | Set-Content $lastActionFile -Encoding UTF8
+    # A notice is not an action: it must not throttle the re-patch at Claude's next start.
+    if (-not $NoticeOnly) { (Get-Date).ToString('o') | Set-Content $lastActionFile -Encoding UTF8 }
 
     Write-WLog "Detected Claude v$newVer at $exePath -- verifying signature before patching..."
 
@@ -5022,6 +5033,26 @@ function Invoke-AutoPatch($newVer, $exePath) {
     $content = [System.Text.Encoding]::UTF8.GetString($patchBytes)
     if ($content.Length -gt 0 -and $content[0] -eq [char]0xFEFF) { $content = $content.Substring(1) }
     [System.IO.File]::WriteAllText($tmpFile, $content, [System.Text.UTF8Encoding]::new($true))
+
+    if ($NoticeOnly) {
+        # Nothing is closed. A hidden console (patch.ps1 exits if its window can't
+        # open), the window itself opens without taking the focus.
+        try {
+            Show-Toast "Claude updated to v$newVer" "The RTL patch isn't applied yet. The patcher window is open: apply it when it suits you, or it is applied the next time Claude starts."
+            $env:CLAUDE_RTL_TRUSTED_PUBKEY = $pinned.PubB64
+            $env:CLAUDE_RTL_UPDATE_NOTICE = "$newVer"
+            $quotedFile = [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($tmpFile)
+            Start-Process -FilePath "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden `
+                -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command `"& '$quotedFile'`"" | Out-Null
+            Write-WLog "Opened the patcher window for v$newVer (file=$tmpFile); Claude left running."
+        } catch {
+            Write-WLog "Failed to open the patcher window: $($_.Exception.Message)"
+        } finally {
+            Remove-Item Env:CLAUDE_RTL_UPDATE_NOTICE -ErrorAction SilentlyContinue
+            Remove-Item Env:CLAUDE_RTL_TRUSTED_PUBKEY -ErrorAction SilentlyContinue
+        }
+        return
+    }
 
     # An unelevated watcher (#34) must NOT kill Claude before elevation: the re-patch
     # pauses on a UAC prompt, which without approval leaves a kill-relaunch loop.
@@ -5081,6 +5112,22 @@ function Get-ClaudeUptime($exePath) {
 $freshStartSeconds = 60
 $deferredVersions = @{}
 
+# Tells the user about a Claude update that wasn't patched because Claude was in use:
+# the patcher window (an elevated watcher), or a notification (an unelevated one,
+# where opening the window would raise a UAC prompt nobody asked for). Once per
+# version, also across watcher restarts: closing the window means "later".
+function Invoke-UpdateNotice($newVer, $exePath) {
+    $noticeFile = Join-Path (Split-Path -Parent $lastActionFile) 'update-notice.txt'
+    try { if ((Get-Content $noticeFile -Raw -ErrorAction Stop).Trim() -eq "$newVer") { return } } catch {}
+    try { "$newVer" | Set-Content $noticeFile -Encoding UTF8 } catch {}
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($isAdmin) {
+        Invoke-AutoPatch -newVer $newVer -exePath $exePath -NoticeOnly
+    } else {
+        Show-Toast "Claude updated to v$newVer" "The RTL patch is re-applied the next time Claude starts."
+    }
+}
+
 function Test-AndPatch($exePath) {
     if (-not $exePath) { return }
     $newVer = Get-VerFromPath $exePath
@@ -5093,6 +5140,7 @@ function Test-AndPatch($exePath) {
         if (-not $deferredVersions.ContainsKey("$newVer")) {
             $deferredVersions["$newVer"] = $true
             Write-WLog "Claude v$newVer has been open for $([int]$uptime)s; not closing it. The patch is re-applied at its next start."
+            Invoke-UpdateNotice -newVer $newVer -exePath $exePath
         }
         return
     }
@@ -5151,6 +5199,13 @@ while ($true) {
 # Registers the Scheduled Task that launches the watcher at logon via -File.
 # -----------------------------------------------------------------------------
 function Install-AutoUpdateTask {
+    # A window the watcher opened runs inside the task's own instance: re-registering
+    # the task from there is unverified (PR #44), so only the script body is refreshed.
+    if ($script:UpdateNotice) {
+        Write-Log "Opened by the auto-update watcher: refreshing watcher.ps1 only; the task is left as it is."
+        Save-WatcherScript -OnlyIfChanged
+        return
+    }
     Write-Step "Installing Auto-Update Watcher (Scheduled Task)..."
 
     if (-not (Test-Path $global:RtlStateFile)) {
@@ -5226,6 +5281,13 @@ function Install-AutoUpdateTask {
 }
 
 function Uninstall-AutoUpdateTask {
+    # Stop-ScheduledTask would end the watcher that opened this window, and with it
+    # this run. The window disables the switch and Remove in that case; this is the
+    # backstop.
+    if ($script:UpdateNotice) {
+        Write-Warn "Opened by the auto-update watcher: the watcher can't be removed from here. Open the patcher yourself to turn it off."
+        return
+    }
     Write-Step "Removing Auto-Update Watcher..."
     Try {
         $existing = Get-ScheduledTask -TaskName $global:RtlTaskName -ErrorAction SilentlyContinue
@@ -6135,6 +6197,7 @@ $PATCHER_GUI_STRINGS = @'
   "shortcutNote": "To re-apply manually",
   "shortcutTip": "Creates a desktop shortcut to this patch (not to Claude). After a Claude update, double-click it to apply the patch again. Not needed if automatic re-applying is on.",
   "hintChanged": "Settings changed. Click \"Apply the patch\" to use them.",
+  "hintUpdate": "Claude was updated to version {0} while you were using it, so the patch wasn't applied yet. Click \"Apply the patch\" when it suits you (Claude will close and reopen), or close this window: it is applied the next time Claude starts.",
   "hintIdle": "Not sure? Keep the settings as they are and click \"Apply the patch\".",
   "busy": "Working... please keep this window open.",
   "busyAuto": "Applying the patch again automatically. Please keep this window open.",
@@ -6220,6 +6283,7 @@ $PATCHER_GUI_STRINGS = @'
   "shortcutNote": "\u05dc\u05de\u05d9 \u05e9\u05dc\u05d0 \u05e8\u05d5\u05e6\u05d4 \u05d4\u05d7\u05dc\u05d4 \u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea",
   "shortcutTip": "\u05d9\u05d5\u05e6\u05e8 \u05d1\u05e9\u05d5\u05dc\u05d7\u05df \u05d4\u05e2\u05d1\u05d5\u05d3\u05d4 \u05e7\u05d9\u05e6\u05d5\u05e8 \u05d3\u05e8\u05da \u05dc\u05ea\u05d9\u05e7\u05d5\u05df \u05d4\u05d6\u05d4 (\u05dc\u05d0 \u05dc\u05e7\u05dc\u05d5\u05d3). \u05d0\u05d7\u05e8\u05d9 \u05e2\u05d3\u05db\u05d5\u05df \u05e9\u05dc \u05e7\u05dc\u05d5\u05d3, \u05dc\u05d7\u05d9\u05e6\u05d4 \u05db\u05e4\u05d5\u05dc\u05d4 \u05e2\u05dc\u05d9\u05d5 \u05de\u05d7\u05d9\u05dc\u05d4 \u05d0\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05de\u05d7\u05d3\u05e9. \u05d0\u05dd \u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05e4\u05d5\u05e2\u05dc\u05ea, \u05d0\u05d9\u05df \u05d1\u05d5 \u05e6\u05d5\u05e8\u05da.",
   "hintChanged": "\u05d4\u05d4\u05d2\u05d3\u05e8\u05d5\u05ea \u05d4\u05e9\u05ea\u05e0\u05d5. \u05db\u05d3\u05d9 \u05dc\u05d4\u05e4\u05e2\u05d9\u05dc \u05d0\u05d5\u05ea\u05df, \u05dc\u05d7\u05e6\u05d5 \u05e2\u05dc \"\u05d4\u05d7\u05dc\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df\".",
+  "hintUpdate": "\u05e7\u05dc\u05d5\u05d3 \u05e2\u05d5\u05d3\u05db\u05df \u05dc\u05d2\u05e8\u05e1\u05d4 {0} \u05d1\u05d6\u05de\u05df \u05e9\u05e2\u05d1\u05d3\u05ea\u05dd \u05d1\u05d5, \u05d5\u05dc\u05db\u05df \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05e2\u05d5\u05d3 \u05dc\u05d0 \u05d4\u05d5\u05d7\u05dc. \u05dc\u05d7\u05e6\u05d5 \u05e2\u05dc \"\u05d4\u05d7\u05dc\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df\" \u05db\u05e9\u05e0\u05d5\u05d7 \u05dc\u05db\u05dd (\u05e7\u05dc\u05d5\u05d3 \u05d9\u05d9\u05e1\u05d2\u05e8 \u05d5\u05d9\u05d9\u05e4\u05ea\u05d7 \u05de\u05d7\u05d3\u05e9), \u05d0\u05d5 \u05e1\u05d2\u05e8\u05d5 \u05d0\u05ea \u05d4\u05d7\u05dc\u05d5\u05df: \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05d9\u05d5\u05d7\u05dc \u05d1\u05e4\u05e2\u05dd \u05d4\u05d1\u05d0\u05d4 \u05e9\u05e7\u05dc\u05d5\u05d3 \u05d9\u05d9\u05e4\u05ea\u05d7.",
   "hintIdle": "\u05dc\u05d0 \u05d1\u05d8\u05d5\u05d7\u05d9\u05dd? \u05d4\u05e9\u05d0\u05d9\u05e8\u05d5 \u05d0\u05ea \u05d4\u05d4\u05d2\u05d3\u05e8\u05d5\u05ea \u05db\u05de\u05d5 \u05e9\u05d4\u05df \u05d5\u05dc\u05d7\u05e6\u05d5 \u05e2\u05dc \"\u05d4\u05d7\u05dc\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df\".",
   "busy": "\u05e2\u05d5\u05d1\u05d3... \u05d4\u05e9\u05d0\u05d9\u05e8\u05d5 \u05d0\u05ea \u05d4\u05d7\u05dc\u05d5\u05df \u05e4\u05ea\u05d5\u05d7.",
   "busyAuto": "\u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05de\u05d5\u05d7\u05dc \u05de\u05d7\u05d3\u05e9 \u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea. \u05d4\u05e9\u05d0\u05d9\u05e8\u05d5 \u05d0\u05ea \u05d4\u05d7\u05dc\u05d5\u05df \u05e4\u05ea\u05d5\u05d7.",
@@ -6305,6 +6369,7 @@ $PATCHER_GUI_STRINGS = @'
   "shortcutNote": "\u0644\u0625\u0639\u0627\u062f\u0629 \u0627\u0644\u062a\u0637\u0628\u064a\u0642 \u064a\u062f\u0648\u064a\u064b\u0627",
   "shortcutTip": "\u064a\u0646\u0634\u0626 \u0627\u062e\u062a\u0635\u0627\u0631\u064b\u0627 \u0639\u0644\u0649 \u0633\u0637\u062d \u0627\u0644\u0645\u0643\u062a\u0628 \u0644\u0647\u0630\u0627 \u0627\u0644\u0628\u0627\u062a\u0634 (\u0648\u0644\u064a\u0633 \u0644\u0640 Claude). \u0628\u0639\u062f \u0623\u064a \u062a\u062d\u062f\u064a\u062b \u0644\u0640 Claude\u060c \u0627\u0636\u063a\u0637 \u0639\u0644\u064a\u0647 \u0645\u0631\u062a\u064a\u0646 \u0644\u0625\u0639\u0627\u062f\u0629 \u062a\u0637\u0628\u064a\u0642 \u0627\u0644\u0628\u0627\u062a\u0634. \u0644\u0627 \u062d\u0627\u062c\u0629 \u0644\u0647 \u0625\u0630\u0627 \u0643\u0627\u0646 \u0625\u0639\u0627\u062f\u0629 \u0627\u0644\u062a\u0637\u0628\u064a\u0642 \u0627\u0644\u062a\u0644\u0642\u0627\u0626\u064a \u0645\u0641\u0639\u0651\u0644\u064b\u0627.",
   "hintChanged": "\u062a\u063a\u064a\u0651\u0631\u062a \u0627\u0644\u0625\u0639\u062f\u0627\u062f\u0627\u062a. \u0627\u0636\u063a\u0637 \u0639\u0644\u0649 \"\u062a\u0637\u0628\u064a\u0642 \u0627\u0644\u0628\u0627\u062a\u0634\" \u0644\u062a\u0641\u0639\u064a\u0644\u0647\u0627.",
+  "hintUpdate": "\u062a\u0645 \u062a\u062d\u062f\u064a\u062b Claude \u0625\u0644\u0649 \u0627\u0644\u0625\u0635\u062f\u0627\u0631 {0} \u0623\u062b\u0646\u0627\u0621 \u0627\u0633\u062a\u062e\u062f\u0627\u0645\u0643 \u0644\u0647\u060c \u0644\u0630\u0644\u0643 \u0644\u0645 \u064a\u064f\u0637\u0628\u064e\u0651\u0642 \u0627\u0644\u0628\u0627\u062a\u0634 \u0628\u0639\u062f. \u0627\u0636\u063a\u0637 \u0639\u0644\u0649 \"\u062a\u0637\u0628\u064a\u0642 \u0627\u0644\u0628\u0627\u062a\u0634\" \u0639\u0646\u062f\u0645\u0627 \u064a\u0646\u0627\u0633\u0628\u0643 (\u0633\u064a\u062a\u0645 \u0625\u063a\u0644\u0627\u0642 Claude \u0648\u0625\u0639\u0627\u062f\u0629 \u0641\u062a\u062d\u0647)\u060c \u0623\u0648 \u0623\u063a\u0644\u0642 \u0647\u0630\u0647 \u0627\u0644\u0646\u0627\u0641\u0630\u0629: \u0633\u064a\u064f\u0637\u0628\u064e\u0651\u0642 \u0641\u064a \u0627\u0644\u0645\u0631\u0629 \u0627\u0644\u0642\u0627\u062f\u0645\u0629 \u0627\u0644\u062a\u064a \u064a\u064f\u0641\u062a\u062d \u0641\u064a\u0647\u0627 Claude.",
   "hintIdle": "\u063a\u064a\u0631 \u0645\u062a\u0623\u0643\u062f\u061f \u0627\u062a\u0631\u0643 \u0627\u0644\u0625\u0639\u062f\u0627\u062f\u0627\u062a \u0643\u0645\u0627 \u0647\u064a \u0648\u0627\u0636\u063a\u0637 \u0639\u0644\u0649 \"\u062a\u0637\u0628\u064a\u0642 \u0627\u0644\u0628\u0627\u062a\u0634\".",
   "busy": "\u062c\u0627\u0631\u064d \u0627\u0644\u0639\u0645\u0644... \u064a\u064f\u0631\u062c\u0649 \u0625\u0628\u0642\u0627\u0621 \u0647\u0630\u0647 \u0627\u0644\u0646\u0627\u0641\u0630\u0629 \u0645\u0641\u062a\u0648\u062d\u0629.",
   "busyAuto": "\u062c\u0627\u0631\u064d \u0625\u0639\u0627\u062f\u0629 \u062a\u0637\u0628\u064a\u0642 \u0627\u0644\u0628\u0627\u062a\u0634 \u062a\u0644\u0642\u0627\u0626\u064a\u064b\u0627. \u064a\u064f\u0631\u062c\u0649 \u0625\u0628\u0642\u0627\u0621 \u0647\u0630\u0647 \u0627\u0644\u0646\u0627\u0641\u0630\u0629 \u0645\u0641\u062a\u0648\u062d\u0629.",
@@ -6644,6 +6709,8 @@ $PATCHER_GUI_LOG_HE = @'
 ["Fix: re-run the installer from a clean PowerShell session:","\u05de\u05d4 \u05e2\u05d5\u05e9\u05d9\u05dd: \u05d4\u05e8\u05d9\u05e6\u05d5 \u05d0\u05ea \u05d4\u05d4\u05ea\u05e7\u05e0\u05d4 \u05de\u05d7\u05dc\u05d5\u05df PowerShell \u05d7\u05d3\u05e9:"],
 ["Failed to install auto-patch task: {0}","\u05d4\u05e4\u05e2\u05dc\u05ea \u05d4\u05d4\u05d7\u05dc\u05d4 \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9\u05ea \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
 ["Detected legacy/encoded watcher -- upgrading to on-disk watcher.ps1 silently.","\u05e0\u05de\u05e6\u05d0\u05d4 \u05d2\u05e8\u05e1\u05d4 \u05d9\u05e9\u05e0\u05d4 \u05e9\u05dc \u05d4\u05de\u05e2\u05e7\u05d1, \u05d5\u05d4\u05d9\u05d0 \u05de\u05e9\u05d5\u05d3\u05e8\u05d2\u05ea."],
+["Opened by the auto-update watcher: refreshing watcher.ps1 only; the task is left as it is.","\u05d4\u05d7\u05dc\u05d5\u05df \u05e0\u05e4\u05ea\u05d7 \u05de\u05e8\u05db\u05d9\u05d1 \u05d4\u05e2\u05d3\u05db\u05d5\u05df \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9: \u05de\u05e8\u05e2\u05e0\u05e0\u05d9\u05dd \u05e8\u05e7 \u05d0\u05ea watcher.ps1, \u05d5\u05d4\u05de\u05e9\u05d9\u05de\u05d4 \u05d4\u05de\u05ea\u05d5\u05d6\u05de\u05e0\u05ea \u05e0\u05e9\u05d0\u05e8\u05ea \u05db\u05de\u05d5 \u05e9\u05d4\u05d9\u05d0."],
+["Opened by the auto-update watcher: the watcher can't be removed from here. Open the patcher yourself to turn it off.","\u05d4\u05d7\u05dc\u05d5\u05df \u05e0\u05e4\u05ea\u05d7 \u05de\u05e8\u05db\u05d9\u05d1 \u05d4\u05e2\u05d3\u05db\u05d5\u05df \u05d4\u05d0\u05d5\u05d8\u05d5\u05de\u05d8\u05d9, \u05d5\u05dc\u05db\u05df \u05d0\u05d9 \u05d0\u05e4\u05e9\u05e8 \u05dc\u05d4\u05e1\u05d9\u05e8 \u05de\u05de\u05e0\u05d5 \u05d0\u05ea \u05d4\u05e8\u05db\u05d9\u05d1. \u05db\u05d3\u05d9 \u05dc\u05db\u05d1\u05d5\u05ea \u05d0\u05d5\u05ea\u05d5, \u05e4\u05ea\u05d7\u05d5 \u05d0\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df \u05d1\u05e2\u05e6\u05de\u05db\u05dd."],
 ["Watcher upgrade check failed: {0}","\u05d1\u05d3\u05d9\u05e7\u05ea \u05d4\u05e9\u05d3\u05e8\u05d5\u05d2 \u05e9\u05dc \u05d4\u05de\u05e2\u05e7\u05d1 \u05e0\u05db\u05e9\u05dc\u05d4: {0}"],
 ["CRITICAL ERROR DETECTED DURING PATCHING!","\u05d0\u05d9\u05e8\u05e2\u05d4 \u05e9\u05d2\u05d9\u05d0\u05d4 \u05d7\u05de\u05d5\u05e8\u05d4 \u05d1\u05d6\u05de\u05df \u05d4\u05d7\u05dc\u05ea \u05d4\u05ea\u05d9\u05e7\u05d5\u05df"],
 ["Reason: {0}","\u05d4\u05e1\u05d9\u05d1\u05d4: {0}"],
@@ -7972,6 +8039,7 @@ $PatcherGuiScript = {
                 }
             }
             elseif ($st.S -and $st.S.Changed) { $txt = T 'hintChanged'; $col = '#8A5A00' }
+            elseif ($sync.Notice) { $txt = (T 'hintUpdate') -f $sync.Notice; $col = '#8A5A00' }
             $ui.HintText.Text = $txt
             $ui.HintText.Foreground = Br $col
             # How a run ended stands out right under the buttons: a colored box, larger text.
@@ -8042,12 +8110,13 @@ $PatcherGuiScript = {
 
                 $canAuto = $s.HasState -or $s.AutoTask
                 $ui.AutoSwitch.IsChecked = [bool]$s.AutoTask
-                $ui.AutoSwitch.IsEnabled = $canAuto -and $idle
+                # Opened by the watcher: this run can't change or remove the watcher's task.
+                $ui.AutoSwitch.IsEnabled = $canAuto -and $idle -and -not $sync.Notice
                 $ui.AutoDesc.Text = if ($canAuto) { T 'autoDesc' } else { (T 'autoDesc') + ' ' + (T 'autoNeedsPatch') }
 
                 $ui.SettingsPanel.IsEnabled = $idle
                 $ui.ApplyBtn.IsEnabled = $s.Found -and $idle
-                $ui.RemoveBtn.IsEnabled = $s.Found -and $idle
+                $ui.RemoveBtn.IsEnabled = $s.Found -and $idle -and -not $sync.Notice
                 $ui.ShortcutBtn.IsEnabled = $idle
                 # The shortcut is the manual way: not needed while automatic is on.
                 $ui.ShortcutBtn.Visibility = if ($s.AutoTask) { 'Collapsed' } else { 'Visible' }
@@ -8460,6 +8529,8 @@ $PatcherGuiScript = {
         Set-Lang
         # An automatic re-apply starts by itself: nothing to click until it is done.
         if ($sync.Auto) { Set-Busy $true }
+        # Opened by the watcher while Claude is in use: never take the keyboard from it.
+        if ($sync.Notice) { $win.ShowActivated = $false }
         $timer.Start()
         [void]$win.ShowDialog()
         $timer.Stop()
@@ -8846,6 +8917,7 @@ function Show-PatcherGui([switch]$AutoApply) {
     $sync.SnapshotView = "$env:CLAUDE_RTL_GUI_SNAPSHOT_VIEW"
     $sync.FontDir = Expand-GuiFont
     $sync.Auto = [bool]$AutoApply
+    $sync.Notice = $(if ($AutoApply) { $null } else { $script:UpdateNotice })
     $sync.StateVersion = 0
     $sync.Ready = $false; $sync.Closed = $false; $sync.Error = $null
     $sync.Question = $null; $sync.Answer = $null
@@ -9120,6 +9192,13 @@ if ($Auto -and -not $GuiPreview) {
     $null = Resolve-ForceEnLocale
     $null = Resolve-HebrewUi
     $null = Resolve-ClaudeCodeHebrew
+
+    # Opened by the watcher, with a hidden console: the window or nothing, never a
+    # text menu nobody can see.
+    if ($script:UpdateNotice) {
+        $null = Show-PatcherGui
+        [Environment]::Exit(0)
+    }
 
     # The window by default; the text menu on -Console (also staged across UAC) or
     # when the window can't open.

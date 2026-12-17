@@ -128,7 +128,7 @@ Each feature can be applied on its own. Switch **A** off for a patch without the
 Claude Desktop updates often, and each update overwrites the patch. Two optional features keep it effortless:
 
 - **Quick Update shortcut (option 3):** a desktop shortcut named **"Update Claude RTL"**. Double-click it to fetch and re-apply the latest patch. In the window, the button that creates it shows only while automatic re-applying is off.
-- **Auto-updater (option 4, a switch):** the window offers it after the first time you apply the patch. It is a lightweight Windows scheduled task that detects when a new `claude.exe` version launches, re-applies the patch automatically in the patcher window, and shows a notification. Re-applying closes Claude, so it happens only within a minute of Claude starting; if Claude has already been open longer, it is never closed under you and the patch is re-applied the next time Claude starts.
+- **Auto-updater (option 4, a switch):** the window offers it after the first time you apply the patch. It is a lightweight Windows scheduled task that detects when a new `claude.exe` version launches, re-applies the patch automatically in the patcher window, and shows a notification. Re-applying closes Claude, so it happens only within a minute of Claude starting; if Claude has already been open longer, it is never closed under you. Instead the patcher window opens in the background (it doesn't take the keyboard) and says a new version is waiting: click **Apply the patch** when it suits you, or close it and the patch is re-applied the next time Claude starts.
 
 ---
 

@@ -302,6 +302,8 @@
   "Fix: re-run the installer from a clean PowerShell session:": "מה עושים: הריצו את ההתקנה מחלון PowerShell חדש:",
   "Failed to install auto-patch task: {0}": "הפעלת ההחלה האוטומטית נכשלה: {0}",
   "Detected legacy/encoded watcher -- upgrading to on-disk watcher.ps1 silently.": "נמצאה גרסה ישנה של המעקב, והיא משודרגת.",
+  "Opened by the auto-update watcher: refreshing watcher.ps1 only; the task is left as it is.": "החלון נפתח מרכיב העדכון האוטומטי: מרעננים רק את watcher.ps1, והמשימה המתוזמנת נשארת כמו שהיא.",
+  "Opened by the auto-update watcher: the watcher can't be removed from here. Open the patcher yourself to turn it off.": "החלון נפתח מרכיב העדכון האוטומטי, ולכן אי אפשר להסיר ממנו את הרכיב. כדי לכבות אותו, פתחו את התיקון בעצמכם.",
   "Watcher upgrade check failed: {0}": "בדיקת השדרוג של המעקב נכשלה: {0}",
 
   "CRITICAL ERROR DETECTED DURING PATCHING!": "אירעה שגיאה חמורה בזמן החלת התיקון",

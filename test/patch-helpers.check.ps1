@@ -359,29 +359,89 @@ try {
         function Get-PatchedVer { [Version]'1.0' }
         function Write-WLog($m) { $script:WLog += $m }
         function Invoke-AutoPatch($newVer, $exePath) { $script:Patched++ }
+        function Invoke-UpdateNotice($newVer, $exePath) { $script:Noticed++ }
         function Get-Process { [CmdletBinding()] param($Name) $script:FakeProcs }
         function Proc($path, $ageSeconds) {
             [pscustomobject]@{ Path = $path; StartTime = $(if ($null -ne $ageSeconds) { (Get-Date).AddSeconds(-$ageSeconds) } else { $null }) }
         }
         function Run([object[]]$procs, [string]$exe = $newExe) {
-            $script:FakeProcs = $procs; $script:Patched = 0; $script:WLog = @(); $deferredVersions = @{}
+            $script:FakeProcs = $procs; $script:Patched = 0; $script:Noticed = 0; $script:WLog = @(); $deferredVersions = @{}
             Test-AndPatch $exe
             return $script:Patched
         }
-        Assert ((Run @((Proc $newExe 10), (Proc $newExe 2))) -eq 1) 'watcher: Claude started 10 s ago -> re-patched'
+        Assert ((Run @((Proc $newExe 10), (Proc $newExe 2))) -eq 1 -and $script:Noticed -eq 0) 'watcher: Claude started 10 s ago -> re-patched, no notice'
         Assert ((Run @((Proc $newExe 600), (Proc $newExe 2))) -eq 0) 'watcher: a helper started now under a Claude open 10 min -> not closed'
         Assert (@($script:WLog | Where-Object { $_ -like '*not closing it*' }).Count -eq 1) 'watcher: ... and says so in the log'
-        $script:FakeProcs = @((Proc $newExe 600)); $script:WLog = @(); $deferredVersions = @{}
+        Assert ($script:Noticed -eq 1) 'watcher: ... and tells the user (window or notification)'
+        $script:FakeProcs = @((Proc $newExe 600)); $script:WLog = @(); $script:Noticed = 0; $deferredVersions = @{}
         Test-AndPatch $newExe; Test-AndPatch $newExe; Test-AndPatch $newExe
-        Assert (@($script:WLog).Count -eq 1) 'watcher: a deferred version is logged once, not on every helper process'
+        Assert (@($script:WLog).Count -eq 1 -and $script:Noticed -eq 1) 'watcher: a deferred version is logged and announced once, not on every helper process'
         Assert ((Run @((Proc $oldExe 600), (Proc $newExe 5))) -eq 1) "watcher: an old version's process does not count toward the new one's age"
         Assert ((Run @((Proc $newExe $null))) -eq 1) 'watcher: no readable start time -> re-patched as before'
         Assert ((Run @((Proc $oldExe 5)) $oldExe) -eq 0) 'watcher: the patched version is left alone'
     }
 
+    # --- the notice for a Claude in use: once per version, no throttle ---------------
+    function Test-WatcherNotice([string]$watcherText) {
+        $wAst = [System.Management.Automation.Language.Parser]::ParseInput($watcherText, [ref]$null, [ref]$null)
+        foreach ($name in 'Invoke-UpdateNotice', 'Invoke-AutoPatch') {
+            $fn = $wAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+            if (-not $fn) { Assert $false "notice: $name found"; return }
+            . ([ScriptBlock]::Create($fn.Extent.Text))
+        }
+        $lastActionFile = Join-Path $tmpRoot 'notice-last-action.txt'
+        $noticeFile = Join-Path $tmpRoot 'update-notice.txt'
+        Remove-Item $noticeFile -ErrorAction SilentlyContinue
+        $script:Shown = 0
+        function Invoke-AutoPatch($newVer, $exePath, [switch]$NoticeOnly) { if ($NoticeOnly) { $script:Shown++ } else { $script:Shown += 100 } }
+        function Show-Toast($a, $b) { $script:Shown++ }
+        Invoke-UpdateNotice -newVer ([Version]'2.0') -exePath 'C:\x\claude.exe'
+        Assert ($script:Shown -eq 1) 'notice: the first time, one window or notification and never a re-patch'
+        Invoke-UpdateNotice -newVer ([Version]'2.0') -exePath 'C:\x\claude.exe'
+        Assert ($script:Shown -eq 1 -and (Get-Content $noticeFile -Raw).Trim() -eq '2.0') 'notice: not again for the same version (kept on disk, survives a watcher restart)'
+        Invoke-UpdateNotice -newVer ([Version]'2.1') -exePath 'C:\x\claude.exe'
+        Assert ($script:Shown -eq 2) 'notice: a newer version is announced again'
+
+        # The real Invoke-AutoPatch: a notice must not start the 90 s throttle.
+        $fn = $wAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-AutoPatch' }, $true)
+        . ([ScriptBlock]::Create($fn.Extent.Text))
+        function Write-WLog($m) { }
+        function Get-PinnedRsa { $script:PinnedCalled = $true; return $null }
+        $old = (Get-Date).AddHours(-2).ToString('o')
+        $old | Set-Content $lastActionFile -Encoding UTF8
+        $script:PinnedCalled = $false
+        Invoke-AutoPatch -newVer '2.0' -exePath 'C:\x\claude.exe' -NoticeOnly
+        Assert ($script:PinnedCalled -and (Get-Content $lastActionFile -Raw).Trim() -eq $old) 'notice: verifies the download like a re-patch but leaves last-action.txt alone'
+        $body = $fn.Extent.Text
+        $noticeBlock = [regex]::Match($body, '(?s)if \(\$NoticeOnly\) \{.*?\breturn\b').Value
+        Assert ($noticeBlock -and $noticeBlock -notmatch 'Stop-Process' -and $noticeBlock -match 'CLAUDE_RTL_UPDATE_NOTICE' -and $noticeBlock -notmatch 'CLAUDE_RTL_AUTO') 'notice: closes nothing and opens the window, not an automatic re-apply'
+        Assert ($body.IndexOf('if ($NoticeOnly) {') -lt $body.IndexOf('Stop-Process')) 'notice: returns before the code that ends Claude'
+    }
+
     $wm = [regex]::Match([IO.File]::ReadAllText($patchPath), "(?s)\`$watcherBody = @'\r?\n(.*?)\r?\n'@")
     Assert $wm.Success 'watcher body found in patch.ps1'
-    if ($wm.Success) { Test-WatcherThrottle $wm.Groups[1].Value 'watcher in patch.ps1'; Test-WatcherFreshStart $wm.Groups[1].Value }
+    if ($wm.Success) { Test-WatcherThrottle $wm.Groups[1].Value 'watcher in patch.ps1'; Test-WatcherFreshStart $wm.Groups[1].Value; Test-WatcherNotice $wm.Groups[1].Value }
+
+    # --- a window the watcher opened never re-registers, stops or removes its task --
+    foreach ($n in 'Install-AutoUpdateTask', 'Uninstall-AutoUpdateTask') { Import-PatchFunction $n }
+    & {
+        # Mocks live in this child scope only.
+        $script:UpdateNotice = '2.0'; $script:TaskCalls = @()
+        function Save-WatcherScript { param([switch]$OnlyIfChanged) $script:TaskCalls += "save:$OnlyIfChanged" }
+        function Save-TrustedPubkey { $script:TaskCalls += 'pin' }
+        function Register-ScheduledTask { $script:TaskCalls += 'register' }
+        function Start-ScheduledTask { $script:TaskCalls += 'start' }
+        function Stop-ScheduledTask { $script:TaskCalls += 'stop' }
+        function Unregister-ScheduledTask { $script:TaskCalls += 'unregister' }
+        function Get-ScheduledTask { [pscustomobject]@{ TaskName = 'x' } }
+        Install-AutoUpdateTask; Uninstall-AutoUpdateTask
+        Assert (($script:TaskCalls -join ',') -eq 'save:True') 'notice window: only refreshes watcher.ps1, never registers, stops or removes the task'
+        $script:UpdateNotice = $null
+    }
+    $gui = [IO.File]::ReadAllText($patchPath)
+    Assert ($gui -match 'if \(\$sync\.Notice\) \{ \$win\.ShowActivated = \$false \}') 'notice window: opens without taking the focus'
+    Assert ($gui -match 'AutoSwitch\.IsEnabled = [^\r\n]*-not \$sync\.Notice' -and $gui -match 'RemoveBtn\.IsEnabled = [^\r\n]*-not \$sync\.Notice') 'notice window: the auto switch and Remove are disabled'
+    Assert ([IO.File]::ReadAllText($patchPath) -match '(?s)if \(\$script:UpdateNotice\) \{\s*\$null = Show-PatcherGui\s*\[Environment\]::Exit\(0\)') 'notice window: no window -> exits, never a hidden text menu'
 
     $taskFn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Install-AutoUpdateTask' }, $true)
     Assert ($taskFn -and $taskFn.Extent.Text -match '\$trigger\.Repetition = \(New-ScheduledTaskTrigger -Once -At \(Get-Date\) `\s*-RepetitionInterval \(New-TimeSpan -Minutes 15\)\)\.Repetition') 'task: the logon trigger repeats every 15 min'
